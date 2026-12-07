@@ -4,16 +4,20 @@
 {% include "finance_kit/includes/_finance_tabs.html" %}
 <div class="ds-tab-panel">
 
+{% url 'finance_kit:ledger' as kpi_ledger_url %}
+{% url 'finance_kit:settings' as kpi_settings_url %}
+{% with yr=year|stringformat:"s" %}
 <div class="kpi-bento-grid mb-4">
-    {% include "design_studio/components/kpi_card.html" with title="Aktive Buchungen" value=findings.total_entries icon="bi-journal-check" size="sm" state=1 %}
-    {% include "design_studio/components/kpi_card.html" with title="Ohne Belegdatei" value=findings.missing_receipts_count icon="bi-exclamation-triangle" size="sm" state=3 %}
-    {% include "design_studio/components/kpi_card.html" with title="Stornos" value=findings.cancelled_count icon="bi-arrow-counterclockwise" size="sm" state=4 %}
-    {% include "design_studio/components/kpi_card.html" with title="Pauschalen-Warnung" value=findings.allowances_over|length icon="bi-shield-exclamation" size="sm" state=5 %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.audit.entries" title="Aktive Buchungen" value=findings.total_entries icon="bi-journal-check" size="sm" state=1 target_url=kpi_ledger_url|add:"?year="|add:yr %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.audit.missing" title="Ohne Belegdatei" value=findings.missing_receipts_count icon="bi-exclamation-triangle" size="sm" state=3 target_tab="#audit-missing-receipts" %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.audit.cancelled" title="Stornos" value=findings.cancelled_count icon="bi-arrow-counterclockwise" size="sm" state=4 target_url=kpi_ledger_url|add:"?year="|add:yr %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.audit.allowances" title="Pauschalen-Warnung" value=findings.allowances_over|length icon="bi-shield-exclamation" size="sm" state=5 target_url=kpi_settings_url %}
 </div>
+{% endwith %}
 
 <div class="row g-3">
     <div class="col-12 col-lg-7">
-        <div class="card shadow-sm mb-3">
+        <div class="card shadow-sm mb-3" id="audit-missing-receipts">
             <div class="card-header fw-bold"><i class="bi bi-search me-1 text-warning"></i>Plausibilitätsprüfung: Buchungen ohne Belegdatei ({{ year }})</div>
             <div class="table-responsive">
                 <table class="table table-sm table-hover align-middle mb-0">

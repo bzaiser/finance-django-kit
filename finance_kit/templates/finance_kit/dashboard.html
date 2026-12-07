@@ -14,13 +14,18 @@
     </a>
 </div>
 
+{% url 'finance_kit:ledger' as kpi_ledger_url %}
+{% url 'finance_kit:fees' as kpi_fees_url %}
+{% url 'finance_kit:documents' as kpi_docs_url %}
+{% with yr=year|stringformat:"s" %}
 <div class="kpi-bento-grid mb-4">
-    {% include "design_studio/components/kpi_card.html" with title="Einnahmen" value=total_income|floatformat:2 unit="€" icon="bi-arrow-down-circle" size="sm" state=2 %}
-    {% include "design_studio/components/kpi_card.html" with title="Ausgaben" value=total_expense|floatformat:2 unit="€" icon="bi-arrow-up-circle" size="sm" state=4 %}
-    {% include "design_studio/components/kpi_card.html" with title="Jahresergebnis" value=net_balance|floatformat:2 unit="€" icon="bi-wallet2" size="sm" state=1 %}
-    {% include "design_studio/components/kpi_card.html" with title="Offene Beiträge" value=open_fees icon="bi-people" size="sm" state=3 %}
-    {% include "design_studio/components/kpi_card.html" with title="Offene Rechnungen" value=open_invoices icon="bi-receipt" size="sm" state=5 %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.income" title="Einnahmen" value=total_income|floatformat:2 unit="€" icon="bi-arrow-down-circle" size="sm" state=2 target_url=kpi_ledger_url|add:"?year="|add:yr|add:"&type=income" %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.expense" title="Ausgaben" value=total_expense|floatformat:2 unit="€" icon="bi-arrow-up-circle" size="sm" state=4 target_url=kpi_ledger_url|add:"?year="|add:yr|add:"&type=expense" %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.net" title="Jahresergebnis" value=net_balance|floatformat:2 unit="€" icon="bi-wallet2" size="sm" state=1 target_url=kpi_ledger_url|add:"?year="|add:yr %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.fees" title="Offene Beiträge" value=open_fees icon="bi-people" size="sm" state=3 target_url=kpi_fees_url|add:"?year="|add:yr %}
+    {% include "design_studio/components/kpi_card.html" with kpi_id="finance.invoices" title="Offene Rechnungen" value=open_invoices icon="bi-receipt" size="sm" state=5 target_url=kpi_docs_url %}
 </div>
+{% endwith %}
 
 <div class="row g-3">
     <div class="col-12 col-lg-7 d-flex flex-column gap-3">
