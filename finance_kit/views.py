@@ -14,6 +14,7 @@ from .models import AssetDepreciation, AuditReport, BusinessDocument, CategoryBu
 from .services import (
     cancel_ledger_entry,
     convert_business_doc,
+    delete_csv_import_entries,
     generate_due_recurring_invoices,
     generate_membership_fees,
     get_account_balances,
@@ -26,6 +27,7 @@ from .services import (
     get_sphere_summary,
     import_bank_csv,
     next_doc_number,
+    reset_account_ledger,
     seed_finance_categories,
 )
 
@@ -157,6 +159,67 @@ def ledger_view(request):
             cancel_ledger_entry(entry, user=request.user)
             messages.success(request, "Storno-Gegenbuchung erzeugt.")
             return redirect("finance_kit:ledger")
+        if action == "update_assignment":
+            entry = get_object_or_404(LedgerEntry, pk=request.POST.get("pk"))
+            if entry.is_cancelled:
+                messages.warning(request, "Stornierte Buchungen können nicht mehr geändert werden.")
+                return redirect("finance_kit:ledger")
+            cat_id = (request.POST.get("category_id") or "").strip()
+            cat_info = cat_map.get(cat_id, {})
+            if cat_info:
+                entry.category_name = (cat_info.get("name") or "")[:80]
+            else:
+                entry.category_name = (request.POST.get("category_name") or "").strip()[:80]
+            req_sphere = (request.POST.get("sphere") or "").strip()
+            if req_sphere in dict(LedgerEntry.SPHERE_CHOICES):
+                entry.sphere = req_sphere
+            elif cat_info.get("sphere"):
+                entry.sphere = cat_info["sphere"]
+            entry.account_ref = (request.POST.get("account_ref") or "").strip()[:64]
+            pref = (request.POST.get("person_ref") or "").strip()
+            entry.person_ref = pref[:64]
+            pname = (request.POST.get("person_name") or "").strip()
+            if pref:
+                entry.person_name = (person_map.get(pref, "") or pname)[:140]
+            elif pname:
+                entry.person_name = pname[:140]
+            proj_ref = (request.POST.get("project_ref") or "").strip()[:80]
+            entry.project_ref = proj_ref
+            entry.project_label = project_map.get(proj_ref, "")[:140] if proj_ref else ""
+            tax_p = (request.POST.get("tax_exempt_paragraph") or "").strip()
+            entry.tax_exempt_paragraph = tax_p if tax_p in dict(LedgerEntry.TAX_EXEMPT_CHOICES) else ""
+            new_receipt = request.FILES.get("receipt_file")
+            if new_receipt:
+                entry.receipt_file = new_receipt
+            entry.save()
+            messages.success(request, f"Zuordnung für {entry.receipt_number or entry.id} aktualisiert.")
+            return redirect("finance_kit:ledger")
+        if action == "undo_csv_import":
+            if request.POST.get("confirm_undo") not in ("1", "on", "true"):
+                messages.warning(request, "Bitte bestätigen Sie das Entfernen der CSV-Import-Buchungen per Checkbox.")
+                return redirect("finance_kit:ledger")
+            batch_val = (request.POST.get("import_batch") or "").strip()
+            acc_val = (request.POST.get("account_ref") or "").strip()
+            removed = delete_csv_import_entries(account_ref=acc_val, import_batch=batch_val, user=request.user)
+            if removed:
+                messages.success(request, f"{removed} CSV-importierte Buchung(en) entfernt.")
+            else:
+                messages.info(request, "Keine passenden CSV-importierten Buchungen gefunden.")
+            return redirect("finance_kit:ledger")
+        if action == "reset_account":
+            if not (request.user.is_superuser or request.user.is_staff):
+                return HttpResponseForbidden("Konto-Reset ist nur für Admins / Vorstand erlaubt.")
+            acc_val = (request.POST.get("account_ref") or "").strip()
+            confirm_txt = (request.POST.get("confirm_reset") or "").strip().upper()
+            if not acc_val:
+                messages.error(request, "Bitte ein Konto zum Zurücksetzen auswählen.")
+                return redirect("finance_kit:ledger")
+            if confirm_txt != "RESET":
+                messages.warning(request, "Konto-Reset abgebrochen: Bitte zur Bestätigung das Wort RESET eingeben.")
+                return redirect("finance_kit:ledger")
+            removed = reset_account_ledger(acc_val, user=request.user)
+            messages.success(request, f"Konto zurückgesetzt: {removed} Buchung(en) entfernt.")
+            return redirect("finance_kit:ledger")
         if action == "delete":
             messages.warning(request, "Direktes Löschen von Buchungen ist GoBD-widrig. Bitte verwenden Sie die Storno-Funktion.")
             return redirect("finance_kit:ledger")
@@ -210,27 +273,57 @@ def ledger_view(request):
 
     sphere_filter = (request.GET.get("sphere") or "").strip()
     project_filter = (request.GET.get("project") or "").strip()
+    account_filter = (request.GET.get("account") or "").strip()
+    source_filter = (request.GET.get("source") or "").strip()
     type_filter = (request.GET.get("type") or "").strip()
     year_filter = (request.GET.get("year") or "").strip()
-    entries = LedgerEntry.objects.all()
+    entries_qs = LedgerEntry.objects.all()
     if sphere_filter:
-        entries = entries.filter(sphere=sphere_filter)
+        entries_qs = entries_qs.filter(sphere=sphere_filter)
     if project_filter:
-        entries = entries.filter(project_ref=project_filter)
+        entries_qs = entries_qs.filter(project_ref=project_filter)
+    if account_filter == "__none__":
+        entries_qs = entries_qs.filter(account_ref="")
+    elif account_filter:
+        entries_qs = entries_qs.filter(account_ref=account_filter)
+    if source_filter == "csv":
+        entries_qs = entries_qs.filter(source_ref__startswith="bankcsv:")
+    elif source_filter == "uncategorized":
+        entries_qs = entries_qs.filter(category_name="", is_cancelled=False)
     if type_filter in ("income", "expense"):
-        entries = entries.filter(entry_type=type_filter)
+        entries_qs = entries_qs.filter(entry_type=type_filter)
     if year_filter.isdigit():
-        entries = entries.filter(date__year=int(year_filter))
+        entries_qs = entries_qs.filter(date__year=int(year_filter))
+
+    account_map = {a["ref"]: a["name"] for a in opts["accounts"]}
+    entries = list(entries_qs)
+    for e in entries:
+        e.is_csv_import = (e.source_ref or "").startswith("bankcsv:")
+        e.account_label = account_map.get(e.account_ref, e.account_ref) if e.account_ref else ""
+
+    csv_total_count = LedgerEntry.objects.filter(source_ref__startswith="bankcsv:").count()
+    csv_batches = list(
+        LedgerEntry.objects.filter(source_ref__startswith="bankcsv:")
+        .exclude(import_batch="")
+        .values_list("import_batch", flat=True)
+        .distinct()[:15]
+    )
+
     return render(request, "finance_kit/ledger.html", {
         "cfg": cfg,
         "entries": entries,
         "sphere_filter": sphere_filter,
         "project_filter": project_filter,
+        "account_filter": account_filter,
+        "source_filter": source_filter,
         "project_options": project_options,
         "sphere_choices": LedgerEntry.SPHERE_CHOICES,
         "tax_exempt_choices": LedgerEntry.TAX_EXEMPT_CHOICES,
         "domain_opts": opts,
+        "csv_total_count": csv_total_count,
+        "csv_batches": csv_batches,
         "can_write": can_write,
+        "can_reset_account": bool(request.user.is_superuser or request.user.is_staff),
         "active_tab": "ledger",
     })
 
@@ -652,7 +745,13 @@ def ledger_import_csv_view(request):
         messages.error(request, "Bitte eine CSV-Datei auswählen.")
         return redirect("finance_kit:ledger")
     text = f.read().decode("utf-8-sig", errors="replace")
-    created, skipped = import_bank_csv(text, account_ref=(request.POST.get("account_ref") or "").strip(), user=request.user)
+    batch_label = f"{timezone.localtime():%Y-%m-%d %H:%M} · {getattr(f, 'name', 'bank.csv')}"[:80]
+    created, skipped = import_bank_csv(
+        text,
+        account_ref=(request.POST.get("account_ref") or "").strip(),
+        user=request.user,
+        batch_label=batch_label,
+    )
     messages.success(request, f"Bank-CSV importiert: {created} neu, {skipped} übersprungen/Duplikate.")
     return redirect("finance_kit:ledger")
 

@@ -291,13 +291,14 @@ def _parse_csv_date(raw: str) -> date:
     return timezone.localdate()
 
 
-def import_bank_csv(csv_text: str, account_ref: str = "", user=None) -> tuple[int, int]:
+def import_bank_csv(csv_text: str, account_ref: str = "", user=None, batch_label: str = "") -> tuple[int, int]:
     """Parse bank CSV (Datum;Beschreibung;Betrag) idempotently into LedgerEntry."""
     text = (csv_text or "").lstrip("\ufeff").strip()
     if not text:
         return 0, 0
     delim = ";" if text.count(";") >= text.count(",") else ","
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+    batch = (batch_label or f"{timezone.localtime():%Y-%m-%d %H:%M} · CSV").strip()[:80]
     created, skipped = 0, 0
     for row in reader:
         norm = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
@@ -332,6 +333,7 @@ def import_bank_csv(csv_text: str, account_ref: str = "", user=None) -> tuple[in
                 "description": desc,
                 "person_name": partner,
                 "account_ref": account_ref[:64],
+                "import_batch": batch,
                 "receipt_number": next_doc_number("BEL", LedgerEntry, "receipt_number"),
                 "created_by": user,
             },
@@ -341,6 +343,57 @@ def import_bank_csv(csv_text: str, account_ref: str = "", user=None) -> tuple[in
         else:
             skipped += 1
     return created, skipped
+
+
+def _log_finance_audit(user, action: str, target: str, details: str):
+    if not apps.is_installed("ops_kit"):
+        return
+    try:
+        from ops_kit.services import log_audit
+        log_audit(user, action, target=target[:160], details=details[:500])
+    except Exception:
+        pass
+
+
+def delete_csv_import_entries(account_ref: str = "", import_batch: str = "", user=None) -> int:
+    """Delete CSV-imported LedgerEntry rows (optionally scoped by batch or account)."""
+    qs = LedgerEntry.objects.filter(source_ref__startswith="bankcsv:")
+    if import_batch:
+        qs = qs.filter(import_batch=import_batch)
+    if account_ref == "__none__":
+        qs = qs.filter(account_ref="")
+    elif account_ref:
+        qs = qs.filter(account_ref=account_ref)
+    count = qs.count()
+    if count:
+        qs.delete()
+        _log_finance_audit(
+            user,
+            "FINANCE_CSV_IMPORT_UNDO",
+            target=import_batch or account_ref or "all_csv",
+            details=f"{count} CSV-importierte Buchung(en) entfernt.",
+        )
+    return count
+
+
+def reset_account_ledger(account_ref: str, user=None) -> int:
+    """Remove all LedgerEntry rows belonging to a given account_ref (or '__none__' for unassigned)."""
+    if account_ref == "__none__":
+        qs = LedgerEntry.objects.filter(account_ref="")
+        label = "Ohne Konto"
+    else:
+        qs = LedgerEntry.objects.filter(account_ref=account_ref)
+        label = account_ref
+    count = qs.count()
+    if count:
+        qs.delete()
+        _log_finance_audit(
+            user,
+            "FINANCE_ACCOUNT_RESET",
+            target=label,
+            details=f"Konto zurückgesetzt: {count} Buchung(en) entfernt.",
+        )
+    return count
 
 
 def get_audit_findings(year: int) -> dict:

@@ -9,39 +9,118 @@
         <span class="fw-bold"><i class="bi bi-journal-text me-1"></i>Buchungsjournal (Kassenbuch)</span>
         <div class="d-flex flex-wrap align-items-center gap-1">
             {% if cfg.show_npo_spheres %}
-            <a href="{% url 'finance_kit:ledger' %}" class="btn btn-sm ds-glass-btn {% if not sphere_filter and not project_filter %}fw-bold border-primary{% endif %} rounded-pill">Alle</a>
+            <a href="{% url 'finance_kit:ledger' %}" class="btn btn-sm ds-glass-btn {% if not sphere_filter and not project_filter and not account_filter and not source_filter %}fw-bold border-primary{% endif %} rounded-pill">Alle</a>
             {% for sk, sl in sphere_choices %}
-            <a href="{% url 'finance_kit:ledger' %}?sphere={{ sk }}" class="btn btn-sm ds-glass-btn {% if sphere_filter == sk %}fw-bold border-primary{% endif %} rounded-pill">{{ sl }}</a>
+            <a href="{% url 'finance_kit:ledger' %}?sphere={{ sk }}{% if account_filter %}&amp;account={{ account_filter|urlencode }}{% endif %}{% if source_filter %}&amp;source={{ source_filter|urlencode }}{% endif %}" class="btn btn-sm ds-glass-btn {% if sphere_filter == sk %}fw-bold border-primary{% endif %} rounded-pill">{{ sl }}</a>
             {% endfor %}
             {% endif %}
-            {% if project_options %}
-            <form method="get" class="d-inline-flex align-items-center gap-1 ms-1">
+            <form method="get" class="d-inline-flex flex-wrap align-items-center gap-1 ms-1">
                 {% if sphere_filter %}<input type="hidden" name="sphere" value="{{ sphere_filter }}">{% endif %}
-                <select name="project" class="form-select form-select-sm" style="max-width: 210px;" onchange="this.form.submit()">
+                {% if domain_opts.accounts %}
+                <select name="account" class="form-select form-select-sm" style="max-width: 170px;" onchange="this.form.submit()">
+                    <option value="">Alle Konten</option>
+                    {% for a in domain_opts.accounts %}
+                    <option value="{{ a.ref }}" {% if account_filter == a.ref %}selected{% endif %}>{{ a.name }}</option>
+                    {% endfor %}
+                    <option value="__none__" {% if account_filter == '__none__' %}selected{% endif %}>Ohne Konto</option>
+                </select>
+                {% endif %}
+                <select name="source" class="form-select form-select-sm" style="max-width: 165px;" onchange="this.form.submit()">
+                    <option value="">Alle Quellen</option>
+                    <option value="csv" {% if source_filter == 'csv' %}selected{% endif %}>Nur CSV-Importe ({{ csv_total_count }})</option>
+                    <option value="uncategorized" {% if source_filter == 'uncategorized' %}selected{% endif %}>Ohne Kategorie</option>
+                </select>
+                {% if project_options %}
+                <select name="project" class="form-select form-select-sm" style="max-width: 190px;" onchange="this.form.submit()">
                     <option value="">Alle Termine / Projekte</option>
                     {% for po in project_options %}
                     <option value="{{ po.ref }}" {% if project_filter == po.ref %}selected{% endif %}>{{ po.label }}</option>
                     {% endfor %}
                 </select>
+                {% endif %}
             </form>
-            {% endif %}
             <a href="{% url 'finance_kit:ledger_csv' %}" class="btn btn-sm ds-glass-btn rounded-pill"><i class="bi bi-filetype-csv me-1"></i>CSV</a>
         </div>
     </div>
     <div class="card-body">
         {% if can_write %}
-        <form method="post" action="{% url 'finance_kit:ledger_import_csv' %}" enctype="multipart/form-data" class="d-flex flex-wrap align-items-center gap-2 mb-3 p-2 rounded border bg-body-tertiary">
-            {% csrf_token %}
-            <span class="small fw-semibold"><i class="bi bi-upload me-1"></i>Bank-CSV importieren:</span>
-            <input type="file" name="csv_file" accept=".csv,text/csv" class="form-control form-control-sm" style="max-width: 240px;" required>
-            {% if domain_opts.accounts %}
-            <select name="account_ref" class="form-select form-select-sm" style="max-width: 180px;">
-                <option value="">— Konto —</option>
-                {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
-            </select>
-            {% endif %}
-            <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill">CSV einlesen</button>
-        </form>
+        <div class="mb-3 p-2 rounded border bg-body-tertiary">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <form method="post" action="{% url 'finance_kit:ledger_import_csv' %}" enctype="multipart/form-data" class="d-flex flex-wrap align-items-center gap-2">
+                    {% csrf_token %}
+                    <span class="small fw-semibold"><i class="bi bi-upload me-1"></i>Bank-CSV importieren:</span>
+                    <input type="file" name="csv_file" accept=".csv,text/csv" class="form-control form-control-sm" style="max-width: 240px;" required>
+                    {% if domain_opts.accounts %}
+                    <select name="account_ref" class="form-select form-select-sm" style="max-width: 180px;">
+                        <option value="">— Konto —</option>
+                        {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
+                    </select>
+                    {% endif %}
+                    <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill">CSV einlesen</button>
+                </form>
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-toggle="collapse" data-bs-target="#csvResetTools">
+                    <i class="bi bi-tools me-1"></i>Import / Konto verwalten
+                </button>
+            </div>
+            <div class="collapse mt-2 pt-2 border-top" id="csvResetTools">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <form method="post" class="p-2 rounded border bg-body">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="undo_csv_import">
+                            <div class="small fw-bold mb-2"><i class="bi bi-arrow-counterclockwise me-1 text-warning"></i>CSV-Import rückgängig machen ({{ csv_total_count }} CSV-Buchungen)</div>
+                            <div class="row g-2 align-items-center">
+                                {% if csv_batches %}
+                                <div class="col-12">
+                                    <select name="import_batch" class="form-select form-select-sm">
+                                        <option value="">Alle CSV-Importe (oder gezielt Stapel wählen)</option>
+                                        {% for b in csv_batches %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+                                    </select>
+                                </div>
+                                {% endif %}
+                                {% if domain_opts.accounts %}
+                                <div class="col-12">
+                                    <select name="account_ref" class="form-select form-select-sm">
+                                        <option value="">Alle Konten</option>
+                                        {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">Nur Konto: {{ a.name }}</option>{% endfor %}
+                                        <option value="__none__">Nur Buchungen ohne Konto</option>
+                                    </select>
+                                </div>
+                                {% endif %}
+                                <div class="col-12 d-flex justify-content-between align-items-center gap-2">
+                                    <label class="form-check-label small"><input type="checkbox" name="confirm_undo" value="1" class="form-check-input me-1" required>Endgültig entfernen</label>
+                                    <button type="submit" class="btn btn-sm btn-outline-warning rounded-pill">CSV-Import löschen</button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                    {% if can_reset_account %}
+                    <div class="col-md-6">
+                        <form method="post" class="p-2 rounded border border-danger-subtle bg-body">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="reset_account">
+                            <div class="small fw-bold text-danger mb-2"><i class="bi bi-exclamation-triangle me-1"></i>Konto komplett zurücksetzen (Admins)</div>
+                            <div class="row g-2 align-items-center">
+                                <div class="col-12">
+                                    <select name="account_ref" class="form-select form-select-sm" required>
+                                        <option value="">— Konto wählen —</option>
+                                        {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
+                                        <option value="__none__">Buchungen ohne Konto</option>
+                                    </select>
+                                </div>
+                                <div class="col-7">
+                                    <input type="text" name="confirm_reset" class="form-control form-control-sm" placeholder="Zur Bestätigung: RESET" required>
+                                </div>
+                                <div class="col-5 text-end">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill w-100">Konto resetten</button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
         <form method="post" enctype="multipart/form-data" class="row g-2 mb-3 align-items-end">
             {% csrf_token %}
             <div class="col-md-2"><label class="form-label small">Datum</label><input type="date" name="date" class="form-control form-control-sm"></div>
@@ -97,11 +176,15 @@
                 <tbody>
                     {% for e in entries %}
                     <tr class="{% if e.is_cancelled %}text-muted text-decoration-line-through{% endif %}">
-                        <td class="small">{{ e.receipt_number|default:e.id }}</td>
-                        <td class="small">{{ e.date|date:"d.m.Y" }}</td>
+                        <td class="small text-nowrap">
+                            {{ e.receipt_number|default:e.id }}
+                            {% if e.is_csv_import %} <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" title="{{ e.import_batch|default:'Bank-CSV-Import' }}" style="font-size:0.65rem;">CSV</span>{% endif %}
+                        </td>
+                        <td class="small text-nowrap">{{ e.date|date:"d.m.Y" }}</td>
                         <td>
                             {% if e.category_name %}<span class="fw-semibold small">{{ e.category_name }}</span>{% endif %}
                             {% if cfg.show_npo_spheres %}{% if e.category_name %} · {% endif %}<span class="badge bg-body-secondary text-body border">{{ e.get_sphere_display }}</span>{% endif %}
+                            {% if e.account_label %}<div class="small text-muted"><i class="bi bi-bank me-1"></i>{{ e.account_label }}</div>{% endif %}
                         </td>
                         <td class="fw-semibold">
                             {{ e.description }}
@@ -110,9 +193,24 @@
                             {% if e.receipt_file %} <a href="{{ e.receipt_file.url }}" target="_blank" class="badge text-bg-secondary text-decoration-none"><i class="bi bi-paperclip"></i> Beleg</a>{% endif %}
                         </td>
                         <td class="small">{{ e.person_name|default:"—" }}</td>
-                        <td class="text-end fw-bold {% if e.entry_type == 'income' %}text-success{% else %}text-danger{% endif %}">{% if e.entry_type == 'expense' and e.amount > 0 %}-{% endif %}{{ e.amount|floatformat:2 }} €</td>
-                        <td class="text-end">
+                        <td class="text-end fw-bold text-nowrap {% if e.entry_type == 'income' %}text-success{% else %}text-danger{% endif %}">{% if e.entry_type == 'expense' and e.amount > 0 %}-{% endif %}{{ e.amount|floatformat:2 }} €</td>
+                        <td class="text-end text-nowrap">
                             {% if can_write and not e.is_cancelled %}
+                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill js-ledger-assign-btn"
+                                title="Zuordnung / Kontierung ändern"
+                                data-bs-toggle="modal" data-bs-target="#ledgerAssignModal"
+                                data-pk="{{ e.id }}"
+                                data-title="{{ e.receipt_number|default:e.id }} · {{ e.date|date:'d.m.Y' }} · {{ e.description|truncatechars:60 }}"
+                                data-amount="{% if e.entry_type == 'expense' %}-{% endif %}{{ e.amount|floatformat:2 }} €"
+                                data-category="{{ e.category_name }}"
+                                data-sphere="{{ e.sphere }}"
+                                data-account="{{ e.account_ref }}"
+                                data-person-ref="{{ e.person_ref }}"
+                                data-person-name="{{ e.person_name }}"
+                                data-project="{{ e.project_ref }}"
+                                data-tax="{{ e.tax_exempt_paragraph }}">
+                                <i class="bi bi-pencil"></i>
+                            </button>
                             <form method="post" class="d-inline" onsubmit="return confirm('Buchung per Storno-Gegenbuchung aufheben?');">{% csrf_token %}<input type="hidden" name="action" value="storno"><input type="hidden" name="pk" value="{{ e.id }}"><button type="submit" class="btn btn-sm btn-outline-warning rounded-pill" title="Stornieren (Gegenbuchung)"><i class="bi bi-arrow-counterclockwise"></i></button></form>
                             {% endif %}
                         </td>
@@ -125,12 +223,137 @@
         </div>
     </div>
 </div>
+
+{% if can_write %}
+<div class="modal fade" id="ledgerAssignModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="update_assignment">
+                <input type="hidden" name="pk" id="laPk">
+                <div class="modal-header">
+                    <h5 class="modal-title fs-6 fw-bold"><i class="bi bi-tags me-1 text-primary"></i>Zuordnung / Kontierung ändern</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="small text-muted mb-3 p-2 rounded bg-body-tertiary border">
+                        <div class="fw-semibold text-body" id="laTitle"></div>
+                        <div>Betrag: <strong id="laAmount"></strong> <span class="text-muted">(Datum &amp; Betrag sind GoBD-geschützt)</span></div>
+                    </div>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Kategorie (Stammdaten)</label>
+                            <select name="category_id" id="laCatSel" class="form-select form-select-sm">
+                                <option value="">— Manuell / Eigener Name —</option>
+                                {% for c in domain_opts.categories %}
+                                <option value="{{ c.id }}" data-name="{{ c.name }}" data-sphere="{{ c.sphere }}">{{ c.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Kategorie-Name (manuell)</label>
+                            <input type="text" name="category_name" id="laCatName" class="form-control form-control-sm" placeholder="z. B. Mitgliedsbeiträge">
+                        </div>
+                        {% if cfg.show_npo_spheres %}
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Bereich (Sphäre)</label>
+                            <select name="sphere" id="laSphere" class="form-select form-select-sm">
+                                {% for sk, sl in sphere_choices %}<option value="{{ sk }}">{{ sl }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Konto / Kasse</label>
+                            <select name="account_ref" id="laAccount" class="form-select form-select-sm">
+                                <option value="">— Ohne Konto —</option>
+                                {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Person</label>
+                            <select name="person_ref" id="laPersonRef" class="form-select form-select-sm">
+                                <option value="">— Keine Person —</option>
+                                {% for p in domain_opts.persons %}<option value="{{ p.ref }}">{{ p.name }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Partner-Name (Freitext)</label>
+                            <input type="text" name="person_name" id="laPersonName" class="form-control form-control-sm">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Termin / Projekt</label>
+                            <select name="project_ref" id="laProject" class="form-select form-select-sm">
+                                <option value="">— Ohne Zuordnung —</option>
+                                {% for po in project_options %}<option value="{{ po.ref }}">{{ po.label }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small mb-1">Pauschale (§ 3 EStG)</label>
+                            <select name="tax_exempt_paragraph" id="laTax" class="form-select form-select-sm">
+                                {% for tk, tl in tax_exempt_choices %}<option value="{{ tk }}">{{ tl }}</option>{% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small mb-1">Beleg anhängen / ersetzen (optional)</label>
+                            <input type="file" name="receipt_file" class="form-control form-control-sm">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-dismiss="modal">Abbrechen</button>
+                    <button type="submit" class="btn btn-sm btn-primary rounded-pill px-3">Zuordnung speichern</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <script>
 document.getElementById("finCatSel")?.addEventListener("change", function () {
     var opt = this.options[this.selectedIndex];
     var tp = opt ? opt.getAttribute("data-type") : "";
     var typeSel = document.getElementById("finEntryType");
     if (tp && typeSel) typeSel.value = tp;
+});
+document.getElementById("laCatSel")?.addEventListener("change", function () {
+    var opt = this.options[this.selectedIndex];
+    if (!opt || !opt.value) return;
+    var nm = opt.getAttribute("data-name") || "";
+    var sp = opt.getAttribute("data-sphere") || "";
+    var nameInp = document.getElementById("laCatName");
+    var sphSel = document.getElementById("laSphere");
+    if (nameInp && nm) nameInp.value = nm;
+    if (sphSel && sp) sphSel.value = sp;
+});
+document.querySelectorAll(".js-ledger-assign-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+        document.getElementById("laPk").value = btn.getAttribute("data-pk") || "";
+        document.getElementById("laTitle").textContent = btn.getAttribute("data-title") || "";
+        document.getElementById("laAmount").textContent = btn.getAttribute("data-amount") || "";
+        var catName = btn.getAttribute("data-category") || "";
+        document.getElementById("laCatName").value = catName;
+        var catSel = document.getElementById("laCatSel");
+        if (catSel) {
+            catSel.value = "";
+            Array.from(catSel.options).forEach(function (o) {
+                if (catName && o.getAttribute("data-name") === catName) catSel.value = o.value;
+            });
+        }
+        var sphSel = document.getElementById("laSphere");
+        if (sphSel) sphSel.value = btn.getAttribute("data-sphere") || "ideell";
+        var accSel = document.getElementById("laAccount");
+        if (accSel) accSel.value = btn.getAttribute("data-account") || "";
+        var pSel = document.getElementById("laPersonRef");
+        if (pSel) pSel.value = btn.getAttribute("data-person-ref") || "";
+        var pInp = document.getElementById("laPersonName");
+        if (pInp) pInp.value = btn.getAttribute("data-person-name") || "";
+        var prjSel = document.getElementById("laProject");
+        if (prjSel) prjSel.value = btn.getAttribute("data-project") || "";
+        var taxSel = document.getElementById("laTax");
+        if (taxSel) taxSel.value = btn.getAttribute("data-tax") || "";
+    });
 });
 </script>
 </div>

@@ -64,6 +64,7 @@ class LedgerEntry(models.Model):
         related_name="storno_entries",
     )
     source_ref = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    import_batch = models.CharField(max_length=80, blank=True, default="", db_index=True)
     project_ref = models.CharField(max_length=80, blank=True, default="", db_index=True)
     project_label = models.CharField(max_length=140, blank=True, default="")
     created_by = models.ForeignKey(
