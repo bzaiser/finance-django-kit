@@ -60,7 +60,7 @@ def _dec(raw, default=Decimal("0.00")) -> Decimal:
         return default
 
 
-def _render_pdf_or_html(template_name: str, ctx: dict, filename: str) -> HttpResponse:
+def _render_pdf_or_html(template_name: str, ctx: dict, filename: str, zugferd_xml: bytes | None = None) -> HttpResponse:
     html = render_to_string(template_name, ctx)
     try:
         from io import BytesIO
@@ -68,7 +68,11 @@ def _render_pdf_or_html(template_name: str, ctx: dict, filename: str) -> HttpRes
         buf = BytesIO()
         status = pisa.CreatePDF(html, dest=buf, encoding="utf-8")
         if not status.err:
-            resp = HttpResponse(buf.getvalue(), content_type="application/pdf")
+            pdf_bytes = buf.getvalue()
+            if zugferd_xml:
+                from .einvoice import embed_zugferd_xml_in_pdf
+                pdf_bytes = embed_zugferd_xml_in_pdf(pdf_bytes, zugferd_xml)
+            resp = HttpResponse(pdf_bytes, content_type="application/pdf")
             resp["Content-Disposition"] = f'inline; filename="{filename}"'
             return resp
     except Exception:
@@ -480,6 +484,8 @@ def documents_view(request):
             recipient_ref=rref[:64],
             recipient_name=(request.POST.get("recipient_name") or pinfo.get("name") or "Empfänger").strip()[:160],
             recipient_address=(request.POST.get("recipient_address") or pinfo.get("address") or "").strip(),
+            recipient_email=(request.POST.get("recipient_email") or pinfo.get("email") or "").strip()[:254],
+            buyer_reference=(request.POST.get("buyer_reference") or "").strip()[:80],
             subject=(request.POST.get("subject") or "Leistung").strip()[:200],
             issue_date=issue_d,
             due_date=request.POST.get("due_date") or None,
@@ -534,11 +540,29 @@ def document_pdf_view(request, pk):
         return HttpResponseForbidden("Kein Zugriff.")
     doc = get_object_or_404(BusinessDocument, pk=pk)
     cfg = FinanceSettings.get_solo()
+    zugferd_xml = None
+    if doc.doc_type in ("invoice", "credit_note") and request.GET.get("plain") != "1":
+        from .einvoice import build_en16931_xml
+        zugferd_xml = build_en16931_xml(doc, cfg)
     return _render_pdf_or_html(
         "finance_kit/document_pdf.html",
         {"doc": doc, "cfg": cfg},
         f"{doc.doc_number}.pdf",
+        zugferd_xml=zugferd_xml,
     )
+
+
+@login_required
+def document_xml_view(request, pk):
+    if not _has_finance_access(request.user):
+        return HttpResponseForbidden("Kein Zugriff.")
+    doc = get_object_or_404(BusinessDocument, pk=pk)
+    cfg = FinanceSettings.get_solo()
+    from .einvoice import build_en16931_xml
+    xml_bytes = build_en16931_xml(doc, cfg)
+    resp = HttpResponse(xml_bytes, content_type="application/xml; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="{doc.doc_number}-factur-x.xml"'
+    return resp
 
 
 @login_required
@@ -627,8 +651,16 @@ def finance_settings_view(request):
             return redirect("finance_kit:settings")
         cfg.org_name = (request.POST.get("org_name") or cfg.org_name).strip()[:160]
         cfg.org_address = (request.POST.get("org_address") or "").strip()
+        cfg.org_street = (request.POST.get("org_street") or "").strip()[:160]
+        cfg.org_postcode = (request.POST.get("org_postcode") or "").strip()[:16]
+        cfg.org_city = (request.POST.get("org_city") or "").strip()[:80]
+        cfg.org_country = ((request.POST.get("org_country") or "DE").strip().upper()[:2]) or "DE"
+        cfg.org_email = (request.POST.get("org_email") or "").strip()[:254]
         cfg.tax_number = (request.POST.get("tax_number") or "").strip()[:80]
+        cfg.vat_id = (request.POST.get("vat_id") or "").strip()[:40]
         cfg.tax_office = (request.POST.get("tax_office") or "").strip()[:120]
+        cfg.iban = (request.POST.get("iban") or "").strip()[:40]
+        cfg.bic = (request.POST.get("bic") or "").strip()[:16]
         cfg.exemption_date = request.POST.get("exemption_date") or None
         cfg.small_business_rule = bool(request.POST.get("small_business_rule"))
         cfg.show_npo_spheres = bool(request.POST.get("show_npo_spheres"))
@@ -753,6 +785,52 @@ def ledger_import_csv_view(request):
         batch_label=batch_label,
     )
     messages.success(request, f"Bank-CSV importiert: {created} neu, {skipped} übersprungen/Duplikate.")
+    return redirect("finance_kit:ledger")
+
+
+@login_required
+@require_POST
+def ledger_import_einvoice_view(request):
+    if not _has_finance_access(request.user, write=True):
+        return HttpResponseForbidden("Kein Zugriff.")
+    f = request.FILES.get("einvoice_file")
+    if not f:
+        messages.error(request, "Bitte eine E-Rechnung (ZUGFeRD-PDF oder XRechnung-XML) auswählen.")
+        return redirect("finance_kit:ledger")
+    raw = f.read()
+    from .einvoice import parse_einvoice_file
+    parsed = parse_einvoice_file(raw, filename=getattr(f, "name", ""))
+    if not parsed:
+        messages.error(request, "Keine gültige E-Rechnung (ZUGFeRD / Factur-X / XRechnung) in der Datei gefunden.")
+        return redirect("finance_kit:ledger")
+    sref = f"einvoice:{parsed['signature']}"
+    account_ref = (request.POST.get("account_ref") or "").strip()[:64]
+    f.seek(0)
+    entry, created = LedgerEntry.objects.get_or_create(
+        source_ref=sref,
+        defaults={
+            "date": parsed["issue_date"],
+            "entry_type": "expense",
+            "sphere": "ideell",
+            "amount": parsed["total_gross"],
+            "tax_rate": parsed["tax_rate"],
+            "description": parsed["description"],
+            "category_name": "E-Rechnung (Eingang)",
+            "receipt_number": parsed["invoice_number"] or next_doc_number("BEL", LedgerEntry, "receipt_number"),
+            "receipt_file": f,
+            "account_ref": account_ref,
+            "person_name": parsed["seller_name"],
+            "import_batch": f"{timezone.localtime():%Y-%m-%d %H:%M} · {getattr(f, 'name', 'einvoice')}"[:80],
+            "created_by": request.user,
+        },
+    )
+    if created:
+        messages.success(
+            request,
+            f"{parsed['format_label']} eingelesen: {entry.receipt_number} ({parsed['seller_name']}, {parsed['total_gross']:.2f} €) als Ausgabe verbucht.",
+        )
+    else:
+        messages.info(request, f"E-Rechnung {entry.receipt_number} wurde bereits zuvor importiert (Duplikat übersprungen).")
     return redirect("finance_kit:ledger")
 
 

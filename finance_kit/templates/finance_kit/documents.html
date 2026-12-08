@@ -34,6 +34,7 @@
             <div class="col-md-2"><label class="form-label small">Netto (€)</label><input type="text" name="total_net" class="form-control form-control-sm" required></div>
             <div class="col-md-2"><label class="form-label small">USt (%)</label><input type="text" name="tax_rate" class="form-control form-control-sm" value="{% if cfg.small_business_rule %}0.00{% else %}{{ cfg.default_vat_rate }}{% endif %}"></div>
             <div class="col-md-2"><label class="form-label small">Datum</label><input type="date" name="issue_date" class="form-control form-control-sm"></div>
+            <div class="col-md-2"><label class="form-label small">Leitweg-ID / Ref.</label><input type="text" name="buyer_reference" class="form-control form-control-sm" placeholder="optional (E-Rechnung)"></div>
             <div class="col-md-2"><label class="form-label small">Intervall (Mon.)</label><input type="number" name="recurrence_months" class="form-control form-control-sm" value="12" min="1"></div>
             <div class="col-md-2"><div class="form-check mb-1"><input type="checkbox" name="is_recurring" class="form-check-input" id="isRecChk"><label class="form-check-label small" for="isRecChk">Wiederkehrend</label></div></div>
             <div class="col-md-2"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">Anlegen</button></div>
@@ -51,8 +52,13 @@
                         <td class="small">{{ d.subject }}</td>
                         <td><span class="badge {% if d.status == 'paid' %}text-bg-success{% else %}bg-body-secondary text-body border{% endif %}">{{ d.get_status_display }}</span></td>
                         <td class="text-end fw-bold">{{ d.total_gross|floatformat:2 }} €</td>
-                        <td class="text-end">
-                            <a href="{% url 'finance_kit:document_pdf' d.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-file-earmark-pdf"></i></a>
+                        <td class="text-end text-nowrap">
+                            <a href="{% url 'finance_kit:document_pdf' d.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill" title="{% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %}ZUGFeRD 2.x (EN 16931) PDF öffnen{% else %}PDF öffnen{% endif %}">
+                                <i class="bi bi-file-earmark-pdf"></i>{% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %} <span class="small">ZUGFeRD</span>{% endif %}
+                            </a>
+                            {% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %}
+                            <a href="{% url 'finance_kit:document_xml' d.id %}" class="btn btn-sm btn-outline-info rounded-pill" title="EN 16931 / Factur-X XML herunterladen"><i class="bi bi-filetype-xml"></i></a>
+                            {% endif %}
                             {% if can_write and d.doc_type == 'quote' %}
                             <form method="post" action="{% url 'finance_kit:document_convert' d.id %}" class="d-inline">{% csrf_token %}<input type="hidden" name="target_type" value="order"><button type="submit" class="btn btn-sm btn-outline-primary rounded-pill">→ AB</button></form>
                             <form method="post" action="{% url 'finance_kit:document_convert' d.id %}" class="d-inline">{% csrf_token %}<input type="hidden" name="target_type" value="invoice"><button type="submit" class="btn btn-sm btn-outline-success rounded-pill">→ Rechnung</button></form>

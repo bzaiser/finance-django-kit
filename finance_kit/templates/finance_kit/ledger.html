@@ -58,6 +58,12 @@
                     {% endif %}
                     <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill">CSV einlesen</button>
                 </form>
+                <form method="post" action="{% url 'finance_kit:ledger_import_einvoice' %}" enctype="multipart/form-data" class="d-flex flex-wrap align-items-center gap-2">
+                    {% csrf_token %}
+                    <span class="small fw-semibold"><i class="bi bi-file-earmark-code me-1 text-info"></i>E-Rechnung:</span>
+                    <input type="file" name="einvoice_file" accept=".pdf,.xml,application/pdf,application/xml,text/xml" class="form-control form-control-sm" style="max-width: 210px;" required>
+                    <button type="submit" class="btn btn-sm btn-outline-info rounded-pill" title="ZUGFeRD-PDF oder XRechnung-XML als Ausgabe einlesen">Einlesen</button>
+                </form>
                 <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-toggle="collapse" data-bs-target="#csvResetTools">
                     <i class="bi bi-tools me-1"></i>Import / Konto verwalten
                 </button>
