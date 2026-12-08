@@ -6,7 +6,10 @@
 
 <div class="card shadow-sm">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <span class="fw-bold"><i class="bi bi-receipt me-1"></i>Angebote, Auftragsbestätigungen &amp; Rechnungen</span>
+        <div>
+            <span class="fw-bold"><i class="bi bi-receipt me-1"></i>Eigene Angebote, Auftragsbestätigungen &amp; Ausgangsrechnungen</span>
+            <div class="small text-muted">Eingehende Rechnungen (ZUGFeRD-PDF / XRechnung-XML) werden im Tab <a href="{% url 'finance_kit:ledger' %}">Einnahmen &amp; Ausgaben</a> eingelesen.</div>
+        </div>
         {% if can_write %}
         <form method="post" action="{% url 'finance_kit:run_recurring' %}">
             {% csrf_token %}

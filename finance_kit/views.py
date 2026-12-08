@@ -292,6 +292,8 @@ def ledger_view(request):
         entries_qs = entries_qs.filter(account_ref=account_filter)
     if source_filter == "csv":
         entries_qs = entries_qs.filter(source_ref__startswith="bankcsv:")
+    elif source_filter == "einvoice":
+        entries_qs = entries_qs.filter(source_ref__startswith="einvoice:")
     elif source_filter == "uncategorized":
         entries_qs = entries_qs.filter(category_name="", is_cancelled=False)
     if type_filter in ("income", "expense"):
@@ -303,15 +305,18 @@ def ledger_view(request):
     entries = list(entries_qs)
     for e in entries:
         e.is_csv_import = (e.source_ref or "").startswith("bankcsv:")
+        e.is_einvoice_import = (e.source_ref or "").startswith("einvoice:")
         e.account_label = account_map.get(e.account_ref, e.account_ref) if e.account_ref else ""
 
     csv_total_count = LedgerEntry.objects.filter(source_ref__startswith="bankcsv:").count()
+    einvoice_total_count = LedgerEntry.objects.filter(source_ref__startswith="einvoice:").count()
     csv_batches = list(
         LedgerEntry.objects.filter(source_ref__startswith="bankcsv:")
         .exclude(import_batch="")
         .values_list("import_batch", flat=True)
         .distinct()[:15]
     )
+    import_feedback = request.session.pop("finance_import_feedback", None)
 
     return render(request, "finance_kit/ledger.html", {
         "cfg": cfg,
@@ -325,7 +330,9 @@ def ledger_view(request):
         "tax_exempt_choices": LedgerEntry.TAX_EXEMPT_CHOICES,
         "domain_opts": opts,
         "csv_total_count": csv_total_count,
+        "einvoice_total_count": einvoice_total_count,
         "csv_batches": csv_batches,
+        "import_feedback": import_feedback,
         "can_write": can_write,
         "can_reset_account": bool(request.user.is_superuser or request.user.is_staff),
         "active_tab": "ledger",
@@ -774,63 +781,123 @@ def ledger_import_csv_view(request):
         return HttpResponseForbidden("Kein Zugriff.")
     f = request.FILES.get("csv_file")
     if not f:
-        messages.error(request, "Bitte eine CSV-Datei auswählen.")
+        request.session["finance_import_feedback"] = {
+            "level": "danger",
+            "title": "CSV-Import fehlgeschlagen",
+            "text": "Bitte eine CSV-Datei auswählen.",
+        }
         return redirect("finance_kit:ledger")
+    fname = getattr(f, "name", "bank.csv")
     text = f.read().decode("utf-8-sig", errors="replace")
-    batch_label = f"{timezone.localtime():%Y-%m-%d %H:%M} · {getattr(f, 'name', 'bank.csv')}"[:80]
+    batch_label = f"{timezone.localtime():%Y-%m-%d %H:%M} · {fname}"[:80]
     created, skipped = import_bank_csv(
         text,
         account_ref=(request.POST.get("account_ref") or "").strip(),
         user=request.user,
         batch_label=batch_label,
     )
-    messages.success(request, f"Bank-CSV importiert: {created} neu, {skipped} übersprungen/Duplikate.")
+    if created > 0:
+        msg = f"Bank-CSV „{fname}“ erfolgreich eingelesen: {created} neue Buchung(en) angelegt, {skipped} Duplikat(e)/Leerzeilen übersprungen."
+        request.session["finance_import_feedback"] = {"level": "success", "title": "CSV-Import erfolgreich", "text": msg}
+        messages.success(request, msg)
+    else:
+        msg = f"Bank-CSV „{fname}“ geprüft: Keine neuen Buchungen angelegt ({skipped} bereits vorhanden oder ohne gültigen Betrag)."
+        request.session["finance_import_feedback"] = {"level": "info", "title": "CSV-Import — keine neuen Einträge", "text": msg}
+        messages.info(request, msg)
     return redirect("finance_kit:ledger")
 
 
 @login_required
 @require_POST
 def ledger_import_einvoice_view(request):
+    from datetime import timedelta
     if not _has_finance_access(request.user, write=True):
         return HttpResponseForbidden("Kein Zugriff.")
     f = request.FILES.get("einvoice_file")
     if not f:
-        messages.error(request, "Bitte eine E-Rechnung (ZUGFeRD-PDF oder XRechnung-XML) auswählen.")
+        request.session["finance_import_feedback"] = {
+            "level": "danger",
+            "title": "E-Rechnung nicht geladen",
+            "text": "Bitte eine ZUGFeRD-PDF oder XRechnung-XML auswählen.",
+        }
         return redirect("finance_kit:ledger")
+    fname = getattr(f, "name", "einvoice")
     raw = f.read()
-    from .einvoice import parse_einvoice_file
-    parsed = parse_einvoice_file(raw, filename=getattr(f, "name", ""))
+    from .einvoice import parse_einvoice_file_with_error
+    parsed, err = parse_einvoice_file_with_error(raw, filename=fname)
     if not parsed:
-        messages.error(request, "Keine gültige E-Rechnung (ZUGFeRD / Factur-X / XRechnung) in der Datei gefunden.")
+        msg = f"Datei „{fname}“ konnte nicht als E-Rechnung eingelesen werden: {err}"
+        request.session["finance_import_feedback"] = {"level": "danger", "title": "E-Rechnung-Import fehlgeschlagen", "text": msg}
+        messages.error(request, msg)
         return redirect("finance_kit:ledger")
+
     sref = f"einvoice:{parsed['signature']}"
-    account_ref = (request.POST.get("account_ref") or "").strip()[:64]
-    f.seek(0)
-    entry, created = LedgerEntry.objects.get_or_create(
-        source_ref=sref,
-        defaults={
-            "date": parsed["issue_date"],
-            "entry_type": "expense",
-            "sphere": "ideell",
-            "amount": parsed["total_gross"],
-            "tax_rate": parsed["tax_rate"],
-            "description": parsed["description"],
-            "category_name": "E-Rechnung (Eingang)",
-            "receipt_number": parsed["invoice_number"] or next_doc_number("BEL", LedgerEntry, "receipt_number"),
-            "receipt_file": f,
-            "account_ref": account_ref,
-            "person_name": parsed["seller_name"],
-            "import_batch": f"{timezone.localtime():%Y-%m-%d %H:%M} · {getattr(f, 'name', 'einvoice')}"[:80],
-            "created_by": request.user,
-        },
-    )
-    if created:
-        messages.success(
-            request,
-            f"{parsed['format_label']} eingelesen: {entry.receipt_number} ({parsed['seller_name']}, {parsed['total_gross']:.2f} €) als Ausgabe verbucht.",
+    existing_exact = LedgerEntry.objects.filter(source_ref=sref).first()
+    if existing_exact:
+        msg = (
+            f"Diese E-Rechnung ({parsed['invoice_number'] or fname} · {parsed['seller_name']} · {parsed['total_gross']:.2f} €) "
+            f"wurde bereits zuvor als Beleg „{existing_exact.receipt_number or existing_exact.id}“ im Buchungsjournal erfasst."
         )
-    else:
-        messages.info(request, f"E-Rechnung {entry.receipt_number} wurde bereits zuvor importiert (Duplikat übersprungen).")
+        request.session["finance_import_feedback"] = {"level": "info", "title": "E-Rechnung bereits vorhanden", "text": msg}
+        messages.info(request, msg)
+        return redirect("finance_kit:ledger")
+
+    # Smart match: if an active expense without receipt with same amount within ±14 days already exists (e.g. from bank CSV), attach receipt instead of duplicating!
+    d_from = parsed["issue_date"] - timedelta(days=14)
+    d_to = parsed["issue_date"] + timedelta(days=14)
+    matched = (
+        LedgerEntry.objects.filter(
+            is_cancelled=False,
+            entry_type="expense",
+            amount=parsed["total_gross"],
+            date__range=(d_from, d_to),
+            receipt_file="",
+        )
+        .order_by("date")
+        .first()
+    )
+    f.seek(0)
+    if matched:
+        matched.receipt_file = f
+        update_fields = ["receipt_file"]
+        if parsed["invoice_number"] and (not matched.receipt_number or matched.receipt_number.startswith("BEL-")):
+            matched.receipt_number = parsed["invoice_number"][:60]
+            update_fields.append("receipt_number")
+        if parsed["seller_name"] and not matched.person_name:
+            matched.person_name = parsed["seller_name"][:140]
+            update_fields.append("person_name")
+        matched.save(update_fields=update_fields)
+        msg = (
+            f"{parsed['format_label']} „{fname}“ erfolgreich mit bestehender Buchung vom {matched.date:%d.%m.%Y} "
+            f"({parsed['total_gross']:.2f} €, {parsed['seller_name']}) verknüpft und als Beleg angehängt — keine Doppelbuchung."
+        )
+        request.session["finance_import_feedback"] = {"level": "success", "title": "E-Rechnung an bestehende Buchung angehängt", "text": msg}
+        messages.success(request, msg)
+        return redirect("finance_kit:ledger")
+
+    account_ref = (request.POST.get("account_ref") or "").strip()[:64]
+    entry = LedgerEntry.objects.create(
+        source_ref=sref,
+        date=parsed["issue_date"],
+        entry_type="expense",
+        sphere="ideell",
+        amount=parsed["total_gross"],
+        tax_rate=parsed["tax_rate"],
+        description=parsed["description"],
+        category_name="E-Rechnung (Eingang)",
+        receipt_number=parsed["invoice_number"] or next_doc_number("BEL", LedgerEntry, "receipt_number"),
+        receipt_file=f,
+        account_ref=account_ref,
+        person_name=parsed["seller_name"],
+        import_batch=f"{timezone.localtime():%Y-%m-%d %H:%M} · {fname}"[:80],
+        created_by=request.user,
+    )
+    msg = (
+        f"{parsed['format_label']} „{fname}“ erfolgreich eingelesen: {entry.receipt_number} · "
+        f"{parsed['seller_name']} · {parsed['total_gross']:.2f} € (als neue Ausgabe inkl. Beleg im Buchungsjournal gespeichert)."
+    )
+    request.session["finance_import_feedback"] = {"level": "success", "title": "E-Rechnung erfolgreich eingelesen", "text": msg}
+    messages.success(request, msg)
     return redirect("finance_kit:ledger")
 
 

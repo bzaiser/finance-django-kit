@@ -302,31 +302,124 @@ def embed_zugferd_xml_in_pdf(pdf_bytes: bytes, xml_bytes: bytes, filename: str =
         return pdf_bytes
 
 
-def _extract_xml_from_pdf(pdf_bytes: bytes) -> tuple[bytes | None, str]:
-    """Extract embedded ZUGFeRD / Factur-X / XRechnung XML from a PDF via pypdf."""
+def _collect_filespec_xml(fs_obj, results: list[tuple[str, bytes]]):
+    """Extract (filename, bytes) from a PDF FileSpec dictionary if it looks like XML."""
+    try:
+        fs = fs_obj.get_object() if hasattr(fs_obj, "get_object") else fs_obj
+        if not isinstance(fs, dict):
+            return
+        fname = str(fs.get("/UF") or fs.get("/F") or "").strip()
+        ef = fs.get("/EF")
+        if ef is None:
+            return
+        ef = ef.get_object() if hasattr(ef, "get_object") else ef
+        stream_ref = ef.get("/UF") or ef.get("/F")
+        if stream_ref is None:
+            return
+        stream = stream_ref.get_object() if hasattr(stream_ref, "get_object") else stream_ref
+        data = stream.get_data() if hasattr(stream, "get_data") else None
+        if isinstance(data, (bytes, bytearray)) and data:
+            stripped = bytes(data).lstrip(b"\xef\xbb\xbf \t\r\n")
+            if fname.lower().endswith(".xml") or stripped.startswith(b"<?xml") or stripped.startswith(b"<"):
+                results.append((fname or "embedded.xml", bytes(data)))
+    except Exception:
+        pass
+
+
+def _walk_name_tree(node_obj, results: list[tuple[str, bytes]]):
+    try:
+        node = node_obj.get_object() if hasattr(node_obj, "get_object") else node_obj
+        if not isinstance(node, dict):
+            return
+        names = node.get("/Names")
+        if names:
+            names = names.get_object() if hasattr(names, "get_object") else names
+            for i in range(1, len(names), 2):
+                _collect_filespec_xml(names[i], results)
+        kids = node.get("/Kids")
+        if kids:
+            kids = kids.get_object() if hasattr(kids, "get_object") else kids
+            for kid in kids:
+                _walk_name_tree(kid, results)
+    except Exception:
+        pass
+
+
+def _extract_xml_from_pdf(pdf_bytes: bytes) -> tuple[bytes | None, str, str]:
+    """Extract embedded ZUGFeRD / Factur-X / XRechnung XML from a PDF via pypdf.
+
+    Returns (xml_bytes_or_none, attachment_name, error_reason).
+    """
     try:
         from pypdf import PdfReader
     except Exception:
-        return None, ""
+        return None, "", "Python-Paket 'pypdf' ist auf dem Server nicht installiert."
 
     try:
         reader = PdfReader(io.BytesIO(pdf_bytes))
+    except Exception as exc:
+        return None, "", f"PDF konnte nicht gelesen werden ({exc})."
+
+    candidates: list[tuple[str, bytes]] = []
+
+    # 1. pypdf high-level attachments API
+    try:
         attachments = getattr(reader, "attachments", None) or {}
-        preferred = ("factur-x.xml", "zugferd-invoice.xml", "xrechnung.xml")
-        for pname in preferred:
-            for k, v in attachments.items():
-                if k.lower() == pname:
-                    data = v[0] if isinstance(v, list) and v else v
-                    if isinstance(data, (bytes, bytearray)):
-                        return bytes(data), k
         for k, v in attachments.items():
-            if k.lower().endswith(".xml"):
-                data = v[0] if isinstance(v, list) and v else v
-                if isinstance(data, (bytes, bytearray)):
-                    return bytes(data), k
+            items = v if isinstance(v, list) else [v]
+            for data in items:
+                if isinstance(data, (bytes, bytearray)) and data:
+                    stripped = bytes(data).lstrip(b"\xef\xbb\xbf \t\r\n")
+                    if k.lower().endswith(".xml") or stripped.startswith(b"<?xml") or stripped.startswith(b"<"):
+                        candidates.append((k, bytes(data)))
     except Exception:
-        return None, ""
-    return None, ""
+        pass
+
+    # 2. PDF/A-3 Catalog /AF (Associated Files) — standard for ZUGFeRD 2.x / Factur-X
+    try:
+        root = reader.trailer.get("/Root")
+        if root is not None:
+            root = root.get_object()
+            af = root.get("/AF")
+            if af is not None:
+                af = af.get_object()
+                if isinstance(af, list):
+                    for item in af:
+                        _collect_filespec_xml(item, candidates)
+                else:
+                    _collect_filespec_xml(af, candidates)
+            # 3. Recursive /Names/EmbeddedFiles tree (handles /Kids)
+            names = root.get("/Names")
+            if names is not None:
+                names = names.get_object()
+                ef_tree = names.get("/EmbeddedFiles")
+                if ef_tree is not None:
+                    _walk_name_tree(ef_tree, candidates)
+    except Exception:
+        pass
+
+    # 4. Page /Annots with /Subtype /FileAttachment
+    if not candidates:
+        try:
+            for page in reader.pages:
+                annots = page.get("/Annots") or []
+                annots = annots.get_object() if hasattr(annots, "get_object") else annots
+                for a_ref in annots:
+                    annot = a_ref.get_object() if hasattr(a_ref, "get_object") else a_ref
+                    if isinstance(annot, dict) and str(annot.get("/Subtype")) == "/FileAttachment" and annot.get("/FS"):
+                        _collect_filespec_xml(annot.get("/FS"), candidates)
+        except Exception:
+            pass
+
+    if not candidates:
+        return None, "", "Kein eingebettetes ZUGFeRD-/Factur-X-XML in dieser PDF-Datei gefunden (normales PDF ohne E-Rechnungsdaten)."
+
+    preferred = ("factur-x.xml", "zugferd-invoice.xml", "xrechnung.xml", "order-x.xml")
+    for pname in preferred:
+        for k, data in candidates:
+            if k.lower() == pname:
+                return data, k, ""
+    return candidates[0][1], candidates[0][0], ""
 
 
 def _parse_iso_or_102_date(raw: str) -> date:
@@ -364,23 +457,24 @@ def _parse_dec(raw: str, default: Decimal = Decimal("0.00")) -> Decimal:
         return default
 
 
-def parse_einvoice_file(file_bytes: bytes, filename: str = "") -> dict | None:
-    """Parse an incoming ZUGFeRD/Factur-X PDF or XRechnung (CII or UBL) XML file."""
+def parse_einvoice_file_with_error(file_bytes: bytes, filename: str = "") -> tuple[dict | None, str]:
+    """Parse an incoming ZUGFeRD/Factur-X PDF or XRechnung (CII/UBL) XML. Returns (dict|None, error_reason)."""
     if not file_bytes:
-        return None
+        return None, "Die hochgeladene Datei ist leer."
     xml_bytes = None
     is_pdf = file_bytes[:4] == b"%PDF" or (filename or "").lower().endswith(".pdf")
     if is_pdf:
-        xml_bytes, _ = _extract_xml_from_pdf(file_bytes)
+        xml_bytes, _, err = _extract_xml_from_pdf(file_bytes)
         if not xml_bytes:
-            return None
+            return None, err
     else:
         xml_bytes = file_bytes
 
+    cleaned_xml = xml_bytes.lstrip(b"\xef\xbb\xbf \t\r\n")
     try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError:
-        return None
+        root = ET.fromstring(cleaned_xml)
+    except ET.ParseError as exc:
+        return None, f"Eingebettetes XML konnte nicht geparst werden ({exc})."
 
     root_local = root.tag.split("}", 1)[-1]
     if root_local == "CrossIndustryInvoice":
@@ -390,7 +484,10 @@ def parse_einvoice_file(file_bytes: bytes, filename: str = "") -> dict | None:
         line_name = _find_text_local(root, "IncludedSupplyChainTradeLineItem", "SpecifiedTradeProduct", "Name")
         pay_ref = _find_text_local(root, "ApplicableHeaderTradeSettlement", "PaymentReference")
         iban = _find_text_local(root, "PayeePartyCreditorFinancialAccount", "IBANID")
-        gross = _parse_dec(_find_text_local(root, "SpecifiedTradeSettlementHeaderMonetarySummation", "GrandTotalAmount"))
+        gross = _parse_dec(
+            _find_text_local(root, "SpecifiedTradeSettlementHeaderMonetarySummation", "GrandTotalAmount")
+            or _find_text_local(root, "SpecifiedTradeSettlementHeaderMonetarySummation", "DuePayableAmount")
+        )
         net = _parse_dec(_find_text_local(root, "SpecifiedTradeSettlementHeaderMonetarySummation", "TaxBasisTotalAmount"))
         tax_rate = _parse_dec(_find_text_local(root, "ApplicableHeaderTradeSettlement", "ApplicableTradeTax", "RateApplicablePercent"))
         currency = _find_text_local(root, "ApplicableHeaderTradeSettlement", "InvoiceCurrencyCode") or "EUR"
@@ -405,16 +502,19 @@ def parse_einvoice_file(file_bytes: bytes, filename: str = "") -> dict | None:
         line_name = _find_text_local(root, "InvoiceLine", "Item", "Name") or _find_text_local(root, "Note")
         pay_ref = _find_text_local(root, "PaymentID")
         iban = _find_text_local(root, "PayeeFinancialAccount", "ID")
-        gross = _parse_dec(_find_text_local(root, "LegalMonetaryTotal", "PayableAmount") or _find_text_local(root, "LegalMonetaryTotal", "TaxInclusiveAmount"))
+        gross = _parse_dec(
+            _find_text_local(root, "LegalMonetaryTotal", "PayableAmount")
+            or _find_text_local(root, "LegalMonetaryTotal", "TaxInclusiveAmount")
+        )
         net = _parse_dec(_find_text_local(root, "LegalMonetaryTotal", "TaxExclusiveAmount"))
         tax_rate = _parse_dec(_find_text_local(root, "TaxTotal", "TaxSubtotal", "Percent"))
         currency = _find_text_local(root, "DocumentCurrencyCode") or "EUR"
         fmt_label = "XRechnung / UBL (XML)"
     else:
-        return None
+        return None, f"Unbekanntes XML-Root-Element „{root_local}“ (erwartet ZUGFeRD/CII oder XRechnung/UBL)."
 
     if gross <= Decimal("0.00") and net <= Decimal("0.00"):
-        return None
+        return None, "Kein gültiger Rechnungsbetrag (> 0,00 €) im XML gefunden."
     if gross <= Decimal("0.00"):
         gross = net
     if net <= Decimal("0.00"):
@@ -437,4 +537,10 @@ def parse_einvoice_file(file_bytes: bytes, filename: str = "") -> dict | None:
         "currency": currency[:8],
         "format_label": fmt_label,
         "signature": sig,
-    }
+    }, ""
+
+
+def parse_einvoice_file(file_bytes: bytes, filename: str = "") -> dict | None:
+    """Parse an incoming ZUGFeRD/Factur-X PDF or XRechnung (CII or UBL) XML file."""
+    parsed, _ = parse_einvoice_file_with_error(file_bytes, filename=filename)
+    return parsed

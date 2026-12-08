@@ -25,9 +25,10 @@
                     <option value="__none__" {% if account_filter == '__none__' %}selected{% endif %}>Ohne Konto</option>
                 </select>
                 {% endif %}
-                <select name="source" class="form-select form-select-sm" style="max-width: 165px;" onchange="this.form.submit()">
+                <select name="source" class="form-select form-select-sm" style="max-width: 175px;" onchange="this.form.submit()">
                     <option value="">Alle Quellen</option>
                     <option value="csv" {% if source_filter == 'csv' %}selected{% endif %}>Nur CSV-Importe ({{ csv_total_count }})</option>
+                    <option value="einvoice" {% if source_filter == 'einvoice' %}selected{% endif %}>Nur E-Rechnungen ({{ einvoice_total_count }})</option>
                     <option value="uncategorized" {% if source_filter == 'uncategorized' %}selected{% endif %}>Ohne Kategorie</option>
                 </select>
                 {% if project_options %}
@@ -68,6 +69,15 @@
                     <i class="bi bi-tools me-1"></i>Import / Konto verwalten
                 </button>
             </div>
+            {% if import_feedback %}
+            <div class="alert alert-{{ import_feedback.level|default:'info' }} alert-dismissible fade show py-2 px-3 mt-2 mb-0 small d-flex align-items-start gap-2" role="alert">
+                <i class="bi {% if import_feedback.level == 'success' %}bi-check-circle-fill{% elif import_feedback.level == 'danger' %}bi-exclamation-triangle-fill{% else %}bi-info-circle-fill{% endif %} mt-1 flex-shrink-0"></i>
+                <div>
+                    <strong>{{ import_feedback.title }}:</strong> {{ import_feedback.text }}
+                </div>
+                <button type="button" class="btn-close py-2" data-bs-dismiss="alert" aria-label="Schließen"></button>
+            </div>
+            {% endif %}
             <div class="collapse mt-2 pt-2 border-top" id="csvResetTools">
                 <div class="row g-3">
                     <div class="col-md-6">
@@ -185,6 +195,7 @@
                         <td class="small text-nowrap">
                             {{ e.receipt_number|default:e.id }}
                             {% if e.is_csv_import %} <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" title="{{ e.import_batch|default:'Bank-CSV-Import' }}" style="font-size:0.65rem;">CSV</span>{% endif %}
+                            {% if e.is_einvoice_import %} <span class="badge bg-success-subtle text-success-emphasis border border-success-subtle" title="{{ e.import_batch|default:'E-Rechnung (ZUGFeRD / XRechnung)' }}" style="font-size:0.65rem;">E-Rechnung</span>{% endif %}
                         </td>
                         <td class="small text-nowrap">{{ e.date|date:"d.m.Y" }}</td>
                         <td>
