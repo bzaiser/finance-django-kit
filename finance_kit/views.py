@@ -446,9 +446,63 @@ def documents_view(request):
             return HttpResponseForbidden("Schreibzugriff verweigert.")
         action = request.POST.get("action") or "create"
         if action == "delete":
-            deleted_cnt, _ = BusinessDocument.objects.filter(pk=request.POST.get("pk"), status="draft").delete()
-            if not deleted_cnt:
-                messages.warning(request, "Nur Entwürfe dürfen gelöscht werden (GoBD).")
+            doc_del = BusinessDocument.objects.filter(pk=request.POST.get("pk"), status="draft").first()
+            if not doc_del:
+                messages.warning(request, "Nur Entwürfe dürfen gelöscht werden (GoBD). Versendete/bezahlte Belege bitte stornieren.")
+            else:
+                dnum = doc_del.doc_number
+                doc_del.delete()
+                messages.success(request, f"Entwurf {dnum} gelöscht.")
+            return redirect("finance_kit:documents")
+        if action == "edit_doc":
+            doc = get_object_or_404(BusinessDocument, pk=request.POST.get("pk"))
+            if doc.status != "draft":
+                messages.warning(request, "Nur Entwürfe dürfen bearbeitet werden (GoBD).")
+                return redirect("finance_kit:documents")
+            rref = (request.POST.get("recipient_ref") or "").strip()
+            pinfo = person_map.get(rref, {})
+            net = _dec(request.POST.get("total_net"), doc.total_net)
+            tax_r = _dec(request.POST.get("tax_rate"), doc.tax_rate)
+            gross = (net * (Decimal("1.00") + tax_r / Decimal("100.00"))).quantize(Decimal("0.01"))
+            dtype = request.POST.get("doc_type")
+            if dtype in dict(BusinessDocument.DOC_TYPE_CHOICES):
+                doc.doc_type = dtype
+            doc.recipient_ref = rref[:64]
+            doc.recipient_name = (request.POST.get("recipient_name") or pinfo.get("name") or doc.recipient_name).strip()[:160]
+            doc.recipient_address = (request.POST.get("recipient_address") or pinfo.get("address") or "").strip()
+            doc.recipient_email = (request.POST.get("recipient_email") or pinfo.get("email") or "").strip()[:254]
+            doc.buyer_reference = (request.POST.get("buyer_reference") or "").strip()[:80]
+            doc.subject = (request.POST.get("subject") or doc.subject).strip()[:200]
+            if request.POST.get("issue_date"):
+                doc.issue_date = request.POST.get("issue_date")
+            doc.due_date = request.POST.get("due_date") or None
+            doc.total_net = net
+            doc.tax_rate = tax_r
+            doc.total_gross = gross
+            doc.is_recurring = bool(request.POST.get("is_recurring"))
+            doc.recurrence_months = max(1, int(request.POST.get("recurrence_months") or 12))
+            doc.notes = (request.POST.get("notes") or "").strip()
+            doc.save()
+            messages.success(request, f"Entwurf {doc.doc_number} aktualisiert.")
+            return redirect("finance_kit:documents")
+        if action == "mark_sent":
+            doc = get_object_or_404(BusinessDocument, pk=request.POST.get("pk"))
+            if doc.status == "draft":
+                doc.status = "sent"
+                doc.save(update_fields=["status"])
+                messages.success(request, f"{doc.doc_number} als versendet markiert.")
+            return redirect("finance_kit:documents")
+        if action == "cancel_doc":
+            doc = get_object_or_404(BusinessDocument, pk=request.POST.get("pk"))
+            if doc.status != "cancelled":
+                doc.status = "cancelled"
+                doc.save(update_fields=["status"])
+                linked_le = LedgerEntry.objects.filter(source_ref=f"doc:{doc.id}:paid", is_cancelled=False).first()
+                if linked_le:
+                    cancel_ledger_entry(linked_le, user=request.user)
+                    messages.success(request, f"{doc.doc_number} storniert und zugehörige Kassenbuch-Buchung gegenbebucht.")
+                else:
+                    messages.success(request, f"{doc.doc_number} storniert.")
             return redirect("finance_kit:documents")
         if action == "mark_paid":
             doc = get_object_or_404(BusinessDocument, pk=request.POST.get("pk"))

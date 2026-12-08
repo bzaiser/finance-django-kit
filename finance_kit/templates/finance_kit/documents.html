@@ -48,13 +48,15 @@
                 <thead><tr><th>Beleg-Nr.</th><th>Typ</th><th>Empfänger</th><th>Betreff</th><th>Status</th><th class="text-end">Brutto</th><th class="text-end">Aktion</th></tr></thead>
                 <tbody>
                     {% for d in docs %}
-                    <tr>
-                        <td class="fw-semibold">{{ d.doc_number }}{% if d.is_recurring %} <span class="badge text-bg-info">Abo</span>{% endif %}</td>
+                    <tr class="{% if d.status == 'cancelled' %}text-muted text-decoration-line-through{% endif %}">
+                        <td class="fw-semibold text-nowrap">{{ d.doc_number }}{% if d.is_recurring %} <span class="badge text-bg-info">Abo</span>{% endif %}</td>
                         <td class="small">{{ d.get_doc_type_display }}</td>
                         <td>{{ d.recipient_name }}</td>
                         <td class="small">{{ d.subject }}</td>
-                        <td><span class="badge {% if d.status == 'paid' %}text-bg-success{% else %}bg-body-secondary text-body border{% endif %}">{{ d.get_status_display }}</span></td>
-                        <td class="text-end fw-bold">{{ d.total_gross|floatformat:2 }} €</td>
+                        <td>
+                            <span class="badge {% if d.status == 'paid' %}text-bg-success{% elif d.status == 'sent' %}text-bg-info{% elif d.status == 'cancelled' %}text-bg-danger{% else %}bg-body-secondary text-body border{% endif %}">{{ d.get_status_display }}</span>
+                        </td>
+                        <td class="text-end fw-bold text-nowrap">{{ d.total_gross|floatformat:2 }} €</td>
                         <td class="text-end text-nowrap">
                             <a href="{% url 'finance_kit:document_pdf' d.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill" title="{% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %}ZUGFeRD 2.x (EN 16931) PDF öffnen{% else %}PDF öffnen{% endif %}">
                                 <i class="bi bi-file-earmark-pdf"></i>{% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %} <span class="small">ZUGFeRD</span>{% endif %}
@@ -62,12 +64,43 @@
                             {% if d.doc_type == 'invoice' or d.doc_type == 'credit_note' %}
                             <a href="{% url 'finance_kit:document_xml' d.id %}" class="btn btn-sm btn-outline-info rounded-pill" title="EN 16931 / Factur-X XML herunterladen"><i class="bi bi-filetype-xml"></i></a>
                             {% endif %}
-                            {% if can_write and d.doc_type == 'quote' %}
+                            {% if can_write and d.status == 'draft' %}
+                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill js-doc-edit-btn"
+                                title="Entwurf bearbeiten"
+                                data-bs-toggle="modal" data-bs-target="#docEditModal"
+                                data-pk="{{ d.id }}"
+                                data-number="{{ d.doc_number }}"
+                                data-type="{{ d.doc_type }}"
+                                data-recipient-ref="{{ d.recipient_ref }}"
+                                data-recipient-name="{{ d.recipient_name }}"
+                                data-recipient-address="{{ d.recipient_address }}"
+                                data-recipient-email="{{ d.recipient_email }}"
+                                data-buyer-ref="{{ d.buyer_reference }}"
+                                data-subject="{{ d.subject }}"
+                                data-issue-date="{{ d.issue_date|date:'Y-m-d' }}"
+                                data-due-date="{{ d.due_date|date:'Y-m-d' }}"
+                                data-net="{{ d.total_net }}"
+                                data-tax="{{ d.tax_rate }}"
+                                data-recurring="{% if d.is_recurring %}1{% else %}0{% endif %}"
+                                data-rec-months="{{ d.recurrence_months }}"
+                                data-notes="{{ d.notes }}">
+                                <i class="bi bi-pencil"></i>
+                            </button>
+                            <form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="action" value="mark_sent"><input type="hidden" name="pk" value="{{ d.id }}"><button type="submit" class="btn btn-sm btn-outline-info rounded-pill" title="Als versendet markieren"><i class="bi bi-send"></i></button></form>
+                            <form method="post" class="d-inline" onsubmit="return confirm('Entwurf {{ d.doc_number|escapejs }} endgültig löschen?');">{% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ d.id }}"><button type="submit" class="btn btn-sm btn-outline-danger rounded-pill" title="Entwurf löschen"><i class="bi bi-trash"></i></button></form>
+                            {% endif %}
+                            {% if can_write and d.doc_type == 'quote' and d.status != 'cancelled' %}
                             <form method="post" action="{% url 'finance_kit:document_convert' d.id %}" class="d-inline">{% csrf_token %}<input type="hidden" name="target_type" value="order"><button type="submit" class="btn btn-sm btn-outline-primary rounded-pill">→ AB</button></form>
                             <form method="post" action="{% url 'finance_kit:document_convert' d.id %}" class="d-inline">{% csrf_token %}<input type="hidden" name="target_type" value="invoice"><button type="submit" class="btn btn-sm btn-outline-success rounded-pill">→ Rechnung</button></form>
                             {% endif %}
-                            {% if can_write and d.doc_type == 'invoice' and d.status != 'paid' %}
+                            {% if can_write and d.doc_type == 'invoice' and d.status != 'paid' and d.status != 'cancelled' %}
                             <form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="action" value="mark_paid"><input type="hidden" name="pk" value="{{ d.id }}"><button type="submit" class="btn btn-sm btn-outline-success rounded-pill">€ Bezahlt</button></form>
+                            {% endif %}
+                            {% if can_write and d.doc_type == 'invoice' and d.status != 'draft' and d.status != 'cancelled' %}
+                            <form method="post" action="{% url 'finance_kit:document_convert' d.id %}" class="d-inline" title="ZUGFeRD-Gutschrift erstellen">{% csrf_token %}<input type="hidden" name="target_type" value="credit_note"><button type="submit" class="btn btn-sm btn-outline-secondary rounded-pill">→ Gutschrift</button></form>
+                            {% endif %}
+                            {% if can_write and d.status != 'draft' and d.status != 'cancelled' %}
+                            <form method="post" class="d-inline" onsubmit="return confirm('Beleg {{ d.doc_number|escapejs }} GoBD-konform stornieren?');">{% csrf_token %}<input type="hidden" name="action" value="cancel_doc"><input type="hidden" name="pk" value="{{ d.id }}"><button type="submit" class="btn btn-sm btn-outline-warning rounded-pill" title="Stornieren (GoBD)"><i class="bi bi-arrow-counterclockwise"></i></button></form>
                             {% endif %}
                         </td>
                     </tr>
@@ -79,5 +112,112 @@
         </div>
     </div>
 </div>
+
+{% if can_write %}
+<div class="modal fade" id="docEditModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="edit_doc">
+                <input type="hidden" name="pk" id="dePk">
+                <div class="modal-header">
+                    <h5 class="modal-title fs-6 fw-bold"><i class="bi bi-pencil me-1 text-primary"></i>Entwurf bearbeiten: <span id="deNumber"></span></h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+                </div>
+                <div class="modal-body row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1">Belegart</label>
+                        <select name="doc_type" id="deType" class="form-select form-select-sm">{% for dk, dl in doc_type_choices %}<option value="{{ dk }}">{{ dl }}</option>{% endfor %}</select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1">Empfänger (Person)</label>
+                        <select name="recipient_ref" id="deRecRef" class="form-select form-select-sm">
+                            <option value="">— Manuell —</option>
+                            {% for p in domain_opts.persons %}<option value="{{ p.ref }}">{{ p.name }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1">Empfänger-Name</label>
+                        <input type="text" name="recipient_name" id="deRecName" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small mb-1">Empfänger-Adresse</label>
+                        <textarea name="recipient_address" id="deRecAddr" class="form-control form-control-sm" rows="2"></textarea>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Empfänger-E-Mail</label>
+                        <input type="email" name="recipient_email" id="deRecEmail" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Leitweg-ID / Ref.</label>
+                        <input type="text" name="buyer_reference" id="deBuyerRef" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small mb-1">Betreff / Leistung</label>
+                        <input type="text" name="subject" id="deSubject" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Netto (€)</label>
+                        <input type="text" name="total_net" id="deNet" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">USt (%)</label>
+                        <input type="text" name="tax_rate" id="deTax" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Rechnungsdatum</label>
+                        <input type="date" name="issue_date" id="deIssueDate" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Fällig bis (optional)</label>
+                        <input type="date" name="due_date" id="deDueDate" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small mb-1">Intervall (Mon.)</label>
+                        <input type="number" name="recurrence_months" id="deRecMonths" class="form-control form-control-sm" min="1">
+                    </div>
+                    <div class="col-md-3 d-flex align-items-end">
+                        <div class="form-check mb-1">
+                            <input type="checkbox" name="is_recurring" id="deIsRec" class="form-check-input">
+                            <label class="form-check-label small" for="deIsRec">Wiederkehrend</label>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small mb-1">Notizen / Hinweis auf Beleg</label>
+                        <textarea name="notes" id="deNotes" class="form-control form-control-sm" rows="2"></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-dismiss="modal">Abbrechen</button>
+                    <button type="submit" class="btn btn-sm btn-primary rounded-pill px-3">Änderungen speichern</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<script>
+document.querySelectorAll(".js-doc-edit-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+        document.getElementById("dePk").value = btn.getAttribute("data-pk") || "";
+        document.getElementById("deNumber").textContent = btn.getAttribute("data-number") || "";
+        document.getElementById("deType").value = btn.getAttribute("data-type") || "invoice";
+        document.getElementById("deRecRef").value = btn.getAttribute("data-recipient-ref") || "";
+        document.getElementById("deRecName").value = btn.getAttribute("data-recipient-name") || "";
+        document.getElementById("deRecAddr").value = btn.getAttribute("data-recipient-address") || "";
+        document.getElementById("deRecEmail").value = btn.getAttribute("data-recipient-email") || "";
+        document.getElementById("deBuyerRef").value = btn.getAttribute("data-buyer-ref") || "";
+        document.getElementById("deSubject").value = btn.getAttribute("data-subject") || "";
+        document.getElementById("deIssueDate").value = btn.getAttribute("data-issue-date") || "";
+        document.getElementById("deDueDate").value = btn.getAttribute("data-due-date") || "";
+        document.getElementById("deNet").value = btn.getAttribute("data-net") || "";
+        document.getElementById("deTax").value = btn.getAttribute("data-tax") || "";
+        document.getElementById("deRecMonths").value = btn.getAttribute("data-rec-months") || "12";
+        document.getElementById("deIsRec").checked = btn.getAttribute("data-recurring") === "1";
+        document.getElementById("deNotes").value = btn.getAttribute("data-notes") || "";
+    });
+});
+</script>
+{% endif %}
 </div>
 {% endblock %}
