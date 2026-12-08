@@ -7,11 +7,24 @@
 <div class="card shadow-sm mb-3">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <span class="fw-bold"><i class="bi bi-journal-text me-1"></i>Buchungsjournal (Kassenbuch)</span>
-        <div class="d-flex flex-wrap gap-1">
-            <a href="{% url 'finance_kit:ledger' %}" class="btn btn-sm ds-glass-btn {% if not sphere_filter %}fw-bold border-primary{% endif %} rounded-pill">Alle</a>
+        <div class="d-flex flex-wrap align-items-center gap-1">
+            {% if cfg.show_npo_spheres %}
+            <a href="{% url 'finance_kit:ledger' %}" class="btn btn-sm ds-glass-btn {% if not sphere_filter and not project_filter %}fw-bold border-primary{% endif %} rounded-pill">Alle</a>
             {% for sk, sl in sphere_choices %}
             <a href="{% url 'finance_kit:ledger' %}?sphere={{ sk }}" class="btn btn-sm ds-glass-btn {% if sphere_filter == sk %}fw-bold border-primary{% endif %} rounded-pill">{{ sl }}</a>
             {% endfor %}
+            {% endif %}
+            {% if project_options %}
+            <form method="get" class="d-inline-flex align-items-center gap-1 ms-1">
+                {% if sphere_filter %}<input type="hidden" name="sphere" value="{{ sphere_filter }}">{% endif %}
+                <select name="project" class="form-select form-select-sm" style="max-width: 210px;" onchange="this.form.submit()">
+                    <option value="">Alle Termine / Projekte</option>
+                    {% for po in project_options %}
+                    <option value="{{ po.ref }}" {% if project_filter == po.ref %}selected{% endif %}>{{ po.label }}</option>
+                    {% endfor %}
+                </select>
+            </form>
+            {% endif %}
             <a href="{% url 'finance_kit:ledger_csv' %}" class="btn btn-sm ds-glass-btn rounded-pill"><i class="bi bi-filetype-csv me-1"></i>CSV</a>
         </div>
     </div>
@@ -60,12 +73,21 @@
                 </select>
             </div>
             <div class="col-md-3">
+                <label class="form-label small">Zuordnung (Termin / Projekt)</label>
+                <select name="project_ref" class="form-select form-select-sm">
+                    <option value="">— Ohne Zuordnung —</option>
+                    {% for po in project_options %}
+                    <option value="{{ po.ref }}" {% if project_filter == po.ref %}selected{% endif %}>{{ po.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
                 <label class="form-label small">Pauschale (§ 3 EStG)</label>
                 <select name="tax_exempt_paragraph" class="form-select form-select-sm">
                     {% for tk, tl in tax_exempt_choices %}<option value="{{ tk }}">{{ tl }}</option>{% endfor %}
                 </select>
             </div>
-            <div class="col-md-3"><label class="form-label small">Beleg anhängen (PDF/Foto)</label><input type="file" name="receipt_file" class="form-control form-control-sm"></div>
+            <div class="col-md-5"><label class="form-label small">Beleg anhängen (PDF/Foto)</label><input type="file" name="receipt_file" class="form-control form-control-sm"></div>
             <div class="col-md-1"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+</button></div>
         </form>
         {% endif %}
@@ -78,11 +100,12 @@
                         <td class="small">{{ e.receipt_number|default:e.id }}</td>
                         <td class="small">{{ e.date|date:"d.m.Y" }}</td>
                         <td>
-                            {% if e.category_name %}<span class="fw-semibold small">{{ e.category_name }}</span> · {% endif %}
-                            <span class="badge bg-body-secondary text-body border">{{ e.get_sphere_display }}</span>
+                            {% if e.category_name %}<span class="fw-semibold small">{{ e.category_name }}</span>{% endif %}
+                            {% if cfg.show_npo_spheres %}{% if e.category_name %} · {% endif %}<span class="badge bg-body-secondary text-body border">{{ e.get_sphere_display }}</span>{% endif %}
                         </td>
                         <td class="fw-semibold">
                             {{ e.description }}
+                            {% if e.project_ref %} <a href="{% url 'finance_kit:ledger' %}?project={{ e.project_ref|urlencode }}" class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle text-decoration-none"><i class="bi bi-link-45deg me-1"></i>{{ e.project_label|default:e.project_ref }}</a>{% endif %}
                             {% if e.tax_exempt_paragraph %} <span class="badge text-bg-info">{{ e.get_tax_exempt_paragraph_display }}</span>{% endif %}
                             {% if e.receipt_file %} <a href="{{ e.receipt_file.url }}" target="_blank" class="badge text-bg-secondary text-decoration-none"><i class="bi bi-paperclip"></i> Beleg</a>{% endif %}
                         </td>

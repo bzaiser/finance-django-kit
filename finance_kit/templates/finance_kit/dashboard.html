@@ -51,6 +51,7 @@
         </div>
         {% endif %}
 
+        {% if cfg.show_npo_spheres %}
         <div class="card shadow-sm">
             <div class="card-header fw-bold"><i class="bi bi-diagram-3 me-2 text-primary"></i>Steuerliche Aufschlüsselung fürs Finanzamt ({{ year }})</div>
             <div class="table-responsive">
@@ -69,10 +70,54 @@
                 </table>
             </div>
         </div>
+        {% else %}
+        <div class="card shadow-sm">
+            <div class="card-header fw-bold"><i class="bi bi-bar-chart me-2 text-primary"></i>Einnahmen &amp; Ausgaben nach Kategorie ({{ year }})</div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead><tr><th>Kategorie</th><th class="text-end">Einnahmen</th><th class="text-end">Ausgaben</th><th class="text-end">Ergebnis</th></tr></thead>
+                    <tbody>
+                        {% for c in category_summary %}
+                        <tr>
+                            <td class="fw-semibold">{{ c.label }}</td>
+                            <td class="text-end text-success">{{ c.income|floatformat:2 }} €</td>
+                            <td class="text-end text-danger">{{ c.expense|floatformat:2 }} €</td>
+                            <td class="text-end fw-bold">{{ c.balance|floatformat:2 }} €</td>
+                        </tr>
+                        {% empty %}
+                        <tr><td colspan="4" class="text-center text-muted small py-3">Noch keine Buchungen in {{ year }}.</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endif %}
     </div>
 
-    <div class="col-12 col-lg-5">
-        <div class="card shadow-sm h-100">
+    <div class="col-12 col-lg-5 d-flex flex-column gap-3">
+        {% if budget_rows %}
+        <div class="card shadow-sm">
+            <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-speedometer2 me-2 text-primary"></i>Budgets &amp; Kostenkontrolle ({{ year }})</span>
+                <a href="{% url 'finance_kit:settings' %}" class="btn btn-sm btn-link p-0 small text-decoration-none">Verwalten</a>
+            </div>
+            <div class="list-group list-group-flush">
+                {% for b in budget_rows %}
+                <div class="list-group-item">
+                    <div class="d-flex justify-content-between align-items-center small mb-1">
+                        <span class="fw-semibold">{{ b.label }} <span class="badge bg-body-secondary text-body border ms-1">{{ b.kind }}</span></span>
+                        <span class="badge {% if b.status == 'danger' %}text-bg-danger{% elif b.status == 'warning' %}text-bg-warning{% else %}text-bg-success{% endif %}">{{ b.spent|floatformat:2 }} / {{ b.budget|floatformat:2 }} €</span>
+                    </div>
+                    <div class="progress" style="height: 6px;">
+                        <div class="progress-bar {% if b.status == 'danger' %}bg-danger{% elif b.status == 'warning' %}bg-warning{% else %}bg-success{% endif %}" style="width: {% if b.pct > 100 %}100{% else %}{{ b.pct }}{% endif %}%"></div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="card shadow-sm">
             <div class="card-header fw-bold"><i class="bi bi-shield-check me-2 text-primary"></i>Freibeträge § 3 Nr. 26 / 26a EStG ({{ year }})</div>
             <div class="card-body p-0">
                 {% if allowances %}

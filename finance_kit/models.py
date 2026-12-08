@@ -12,6 +12,7 @@ class FinanceSettings(models.Model):
     tax_office = models.CharField(max_length=120, blank=True, default="")
     exemption_date = models.DateField(null=True, blank=True)
     small_business_rule = models.BooleanField(default=True)
+    show_npo_spheres = models.BooleanField(default=True)
     default_vat_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("19.00"))
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -63,6 +64,8 @@ class LedgerEntry(models.Model):
         related_name="storno_entries",
     )
     source_ref = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    project_ref = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    project_label = models.CharField(max_length=140, blank=True, default="")
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -230,3 +233,17 @@ class AuditReport(models.Model):
 
     def __str__(self):
         return f"Kassenprüfung {self.year} ({self.audit_date:%d.%m.%Y})"
+
+
+class CategoryBudget(models.Model):
+    year = models.PositiveIntegerField(db_index=True)
+    category_name = models.CharField(max_length=80)
+    budget_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    notes = models.CharField(max_length=160, blank=True, default="")
+
+    class Meta:
+        ordering = ["-year", "category_name"]
+        unique_together = [("year", "category_name")]
+
+    def __str__(self):
+        return f"{self.year} · {self.category_name}: {self.budget_amount} €"

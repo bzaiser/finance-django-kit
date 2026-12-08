@@ -14,14 +14,68 @@
         <div class="col-md-3"><label class="form-label small">Freistellungsbescheid vom</label><input type="date" name="exemption_date" class="form-control" value="{{ cfg.exemption_date|date:'Y-m-d' }}"></div>
         <div class="col-md-3"><label class="form-label small">Standard-USt (%)</label><input type="text" name="default_vat_rate" class="form-control" value="{{ cfg.default_vat_rate }}"></div>
         <div class="col-12"><label class="form-label small">Anschrift</label><textarea name="org_address" class="form-control" rows="2">{{ cfg.org_address }}</textarea></div>
-        <div class="col-12">
-            <div class="form-check">
+        <div class="col-12 d-flex flex-column gap-2">
+            <div class="form-check form-switch">
                 <input type="checkbox" name="small_business_rule" class="form-check-input" id="sbRule" {% if cfg.small_business_rule %}checked{% endif %}>
                 <label class="form-check-label small" for="sbRule">Kleinunternehmerregelung (§ 19 UStG)</label>
+            </div>
+            <div class="form-check form-switch">
+                <input type="checkbox" name="show_npo_spheres" class="form-check-input" id="npoSpheres" {% if cfg.show_npo_spheres %}checked{% endif %}>
+                <label class="form-check-label small" for="npoSpheres">Gemeinnützigkeits-Sphären anzeigen (Ideell / Vermögensverwaltung / Zweckbetrieb / Wirtschaftlich — für Gewerbe/Praxis deaktivierbar)</label>
             </div>
         </div>
     </div>
     <div class="card-footer text-end"><button type="submit" class="btn btn-primary rounded-pill px-4">Speichern</button></div>
 </form>
+
+<div class="card shadow-sm mt-3">
+    <div class="card-header fw-bold"><i class="bi bi-speedometer2 me-1 text-primary"></i>Jahresbudgets nach Kategorie ({{ year }})</div>
+    <div class="card-body">
+        <form method="post" class="row g-2 align-items-end mb-3">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save_budget">
+            <input type="hidden" name="year" value="{{ year }}">
+            <div class="col-md-5">
+                <label class="form-label small">Kategorie</label>
+                <input type="text" name="category_name" list="finBudgetCatList" class="form-control form-control-sm" placeholder="z. B. Material, Büro &amp; Porto" required>
+                <datalist id="finBudgetCatList">
+                    {% for c in domain_opts.categories %}<option value="{{ c.name }}">{% endfor %}
+                </datalist>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small">Jahresbudget (€)</label>
+                <input type="number" step="0.01" min="0.01" name="budget_amount" class="form-control form-control-sm" placeholder="1000.00" required>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small">Notiz (optional)</label>
+                <input type="text" name="notes" class="form-control form-control-sm" placeholder="z. B. Rahmenbudget">
+            </div>
+            <div class="col-md-1">
+                <button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+</button>
+            </div>
+        </form>
+        {% if budgets %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead><tr><th>Kategorie</th><th class="text-end">Budget (€)</th><th>Notiz</th><th class="text-end">Aktion</th></tr></thead>
+                <tbody>
+                    {% for b in budgets %}
+                    <tr>
+                        <td class="fw-semibold">{{ b.category_name }}</td>
+                        <td class="text-end">{{ b.budget_amount|floatformat:2 }} €</td>
+                        <td class="small text-muted">{{ b.notes|default:"—" }}</td>
+                        <td class="text-end">
+                            <form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="action" value="delete_budget"><input type="hidden" name="budget_id" value="{{ b.id }}"><button type="submit" class="btn btn-sm btn-outline-danger rounded-pill py-0 px-2"><i class="bi bi-trash"></i></button></form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="small text-muted">Noch keine Kategorie-Budgets für {{ year }} hinterlegt. Programm-Budgets können zusätzlich direkt im Programm-Tab gepflegt werden.</div>
+        {% endif %}
+    </div>
+</div>
 </div>
 {% endblock %}

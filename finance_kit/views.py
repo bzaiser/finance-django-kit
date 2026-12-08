@@ -10,7 +10,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
-from .models import AssetDepreciation, AuditReport, BusinessDocument, DonationReceipt, FinanceSettings, LedgerEntry, MembershipFee
+from .models import AssetDepreciation, AuditReport, BusinessDocument, CategoryBudget, DonationReceipt, FinanceSettings, LedgerEntry, MembershipFee
 from .services import (
     cancel_ledger_entry,
     convert_business_doc,
@@ -19,7 +19,10 @@ from .services import (
     get_account_balances,
     get_allowance_monitor,
     get_audit_findings,
+    get_budget_status,
+    get_category_summary,
     get_domain_options,
+    get_project_options,
     get_sphere_summary,
     import_bank_csv,
     next_doc_number,
@@ -76,6 +79,7 @@ def finance_dashboard_view(request):
     if not _has_finance_access(request.user):
         return HttpResponseForbidden("Kein Zugriff auf Finanzen.")
     seed_finance_categories()
+    cfg = FinanceSettings.get_solo()
     year = timezone.localdate().year
     spheres = get_sphere_summary(year=year)
     total_income = sum((s["income"] for s in spheres), Decimal("0.00"))
@@ -84,9 +88,14 @@ def finance_dashboard_view(request):
     open_fees = MembershipFee.objects.filter(year=year, status="open").count()
     allowances = get_allowance_monitor(year=year)
     account_balances = get_account_balances(year=year)
+    budget_rows = get_budget_status(year=year)
+    category_summary = get_category_summary(year=year)
     return render(request, "finance_kit/dashboard.html", {
+        "cfg": cfg,
         "year": year,
         "spheres": spheres,
+        "category_summary": category_summary,
+        "budget_rows": budget_rows,
         "total_income": total_income,
         "total_expense": total_expense,
         "net_balance": total_income - total_expense,
@@ -131,8 +140,11 @@ def ledger_view(request):
     if not _has_finance_access(request.user):
         return HttpResponseForbidden("Kein Zugriff auf Finanzen.")
     can_write = _has_finance_access(request.user, write=True)
+    cfg = FinanceSettings.get_solo()
     seed_finance_categories()
     opts = get_domain_options()
+    project_options = get_project_options()
+    project_map = {p["ref"]: p["label"] for p in project_options}
     person_map = {p["ref"]: p["name"] for p in opts["persons"]}
     cat_map = {str(c["id"]): c for c in opts["categories"]}
 
@@ -160,6 +172,8 @@ def ledger_view(request):
         )
         cat_name = (cat_info.get("name") or request.POST.get("category_name") or "").strip()[:80]
         rec_no = (request.POST.get("receipt_number") or "").strip()[:60] or next_doc_number("BEL", LedgerEntry, "receipt_number")
+        proj_ref = (request.POST.get("project_ref") or "").strip()[:80]
+        proj_lbl = (request.POST.get("project_label") or project_map.get(proj_ref, "")).strip()[:140]
         entry = LedgerEntry.objects.create(
             date=request.POST.get("date") or timezone.localdate(),
             entry_type=request.POST.get("entry_type") if request.POST.get("entry_type") in ("income", "expense") else (cat_info.get("default_type") or "income"),
@@ -174,6 +188,8 @@ def ledger_view(request):
             person_ref=pref[:64],
             person_name=(request.POST.get("person_name") or person_map.get(pref, "")).strip()[:140],
             tax_exempt_paragraph=(request.POST.get("tax_exempt_paragraph") or "").strip()[:16],
+            project_ref=proj_ref,
+            project_label=proj_lbl,
             created_by=request.user,
         )
         if entry.receipt_file and apps.is_installed("domain_kit"):
@@ -193,12 +209,24 @@ def ledger_view(request):
         return redirect("finance_kit:ledger")
 
     sphere_filter = (request.GET.get("sphere") or "").strip()
+    project_filter = (request.GET.get("project") or "").strip()
+    type_filter = (request.GET.get("type") or "").strip()
+    year_filter = (request.GET.get("year") or "").strip()
     entries = LedgerEntry.objects.all()
     if sphere_filter:
         entries = entries.filter(sphere=sphere_filter)
+    if project_filter:
+        entries = entries.filter(project_ref=project_filter)
+    if type_filter in ("income", "expense"):
+        entries = entries.filter(entry_type=type_filter)
+    if year_filter.isdigit():
+        entries = entries.filter(date__year=int(year_filter))
     return render(request, "finance_kit/ledger.html", {
+        "cfg": cfg,
         "entries": entries,
         "sphere_filter": sphere_filter,
+        "project_filter": project_filter,
+        "project_options": project_options,
         "sphere_choices": LedgerEntry.SPHERE_CHOICES,
         "tax_exempt_choices": LedgerEntry.TAX_EXEMPT_CHOICES,
         "domain_opts": opts,
@@ -215,7 +243,7 @@ def ledger_csv_view(request):
     resp["Content-Disposition"] = 'attachment; filename="buchungsjournal.csv"'
     resp.write("\ufeff")
     w = csv.writer(resp, delimiter=";")
-    w.writerow(["Datum", "Typ", "Sphäre", "Betrag (€)", "Beschreibung", "Person", "Beleg", "Pauschale"])
+    w.writerow(["Datum", "Typ", "Sphäre", "Betrag (€)", "Beschreibung", "Kategorie", "Zuordnung / Projekt", "Person", "Beleg", "Pauschale"])
     for e in LedgerEntry.objects.all():
         w.writerow([
             e.date.isoformat(),
@@ -223,6 +251,8 @@ def ledger_csv_view(request):
             e.get_sphere_display(),
             f"{e.amount:.2f}",
             e.description,
+            e.category_name,
+            e.project_label or e.project_ref,
             e.person_name,
             e.receipt_number,
             e.get_tax_exempt_paragraph_display(),
@@ -484,18 +514,44 @@ def finance_settings_view(request):
     if not _has_finance_access(request.user, write=True):
         return HttpResponseForbidden("Kein Zugriff.")
     cfg = FinanceSettings.get_solo()
+    year = int(request.GET.get("year") or request.POST.get("year") or timezone.localdate().year)
     if request.method == "POST":
+        action = request.POST.get("action") or "save_settings"
+        if action == "save_budget":
+            cname = (request.POST.get("category_name") or "").strip()[:80]
+            b_amt = _dec(request.POST.get("budget_amount"))
+            if cname and b_amt > Decimal("0.00"):
+                CategoryBudget.objects.update_or_create(
+                    year=year,
+                    category_name=cname,
+                    defaults={"budget_amount": b_amt, "notes": (request.POST.get("notes") or "").strip()[:160]},
+                )
+                messages.success(request, f"Budget für „{cname}“ ({year}) gespeichert.")
+            return redirect("finance_kit:settings")
+        if action == "delete_budget":
+            CategoryBudget.objects.filter(pk=request.POST.get("budget_id")).delete()
+            messages.success(request, "Budget entfernt.")
+            return redirect("finance_kit:settings")
         cfg.org_name = (request.POST.get("org_name") or cfg.org_name).strip()[:160]
         cfg.org_address = (request.POST.get("org_address") or "").strip()
         cfg.tax_number = (request.POST.get("tax_number") or "").strip()[:80]
         cfg.tax_office = (request.POST.get("tax_office") or "").strip()[:120]
         cfg.exemption_date = request.POST.get("exemption_date") or None
         cfg.small_business_rule = bool(request.POST.get("small_business_rule"))
+        cfg.show_npo_spheres = bool(request.POST.get("show_npo_spheres"))
         cfg.default_vat_rate = _dec(request.POST.get("default_vat_rate"), Decimal("19.00"))
         cfg.save()
         messages.success(request, "Finanz-Einstellungen gespeichert.")
         return redirect("finance_kit:settings")
-    return render(request, "finance_kit/settings.html", {"cfg": cfg, "active_tab": "settings"})
+    opts = get_domain_options()
+    budgets = CategoryBudget.objects.filter(year=year)
+    return render(request, "finance_kit/settings.html", {
+        "cfg": cfg,
+        "year": year,
+        "budgets": budgets,
+        "domain_opts": opts,
+        "active_tab": "settings",
+    })
 
 
 @login_required

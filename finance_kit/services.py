@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from .models import BusinessDocument, DonationReceipt, LedgerEntry, MembershipFee
+from .models import BusinessDocument, CategoryBudget, DonationReceipt, LedgerEntry, MembershipFee
 
 LIMIT_3_26 = Decimal("3000.00")
 LIMIT_3_26A = Decimal("840.00")
@@ -132,6 +132,8 @@ def cancel_ledger_entry(entry: LedgerEntry, user=None) -> LedgerEntry:
             person_ref=entry.person_ref,
             person_name=entry.person_name,
             tax_exempt_paragraph=entry.tax_exempt_paragraph,
+            project_ref=entry.project_ref,
+            project_label=entry.project_label,
             is_cancelled=True,
             storno_of=entry,
             created_by=user,
@@ -353,3 +355,95 @@ def get_audit_findings(year: int) -> dict:
         "cancelled_count": len(cancelled_entries),
         "allowances_over": allowances_over,
     }
+
+
+def get_project_options() -> list[dict]:
+    """Return industry-neutral project/event/program assignment options (optional cal_kit)."""
+    items = []
+    if apps.is_installed("cal_kit"):
+        try:
+            from cal_kit.models import CalendarEvent, Program
+            for p in Program.objects.exclude(status="archived").order_by("position", "title")[:60]:
+                items.append({
+                    "ref": f"cal_program:{p.id}",
+                    "label": f"Programm: {p.title}"[:140],
+                    "group": "Programme / Projekte",
+                })
+            for ev in CalendarEvent.objects.order_by("-start_at")[:120]:
+                d_str = timezone.localtime(ev.start_at).strftime("%d.%m.%Y") if ev.start_at else ""
+                items.append({
+                    "ref": f"cal_event:{ev.id}",
+                    "label": f"{ev.title} ({d_str})"[:140] if d_str else ev.title[:140],
+                    "group": "Termine / Kurse",
+                })
+        except Exception:
+            pass
+    return items
+
+
+def get_category_summary(year: int | None = None) -> list[dict]:
+    """Aggregate income/expense/balance by category_name (for industry-neutral EÜR view)."""
+    qs = LedgerEntry.objects.filter(is_cancelled=False)
+    if year:
+        qs = qs.filter(date__year=year)
+    buckets = {}
+    for row in qs.values("category_name", "entry_type").annotate(s=Sum("amount")):
+        cname = (row["category_name"] or "Sonstiges").strip() or "Sonstiges"
+        b = buckets.setdefault(cname, {"label": cname, "income": Decimal("0.00"), "expense": Decimal("0.00")})
+        if row["entry_type"] == "income":
+            b["income"] += row["s"] or Decimal("0.00")
+        else:
+            b["expense"] += row["s"] or Decimal("0.00")
+    out = []
+    for b in sorted(buckets.values(), key=lambda x: x["label"].lower()):
+        b["balance"] = b["income"] - b["expense"]
+        out.append(b)
+    return out
+
+
+def get_budget_status(year: int | None = None) -> list[dict]:
+    """Return Soll-Ist budget rows for CategoryBudgets and (optional) cal_kit Programs."""
+    target_year = year or timezone.localdate().year
+    rows = []
+    for b in CategoryBudget.objects.filter(year=target_year, budget_amount__gt=0):
+        spent = (
+            LedgerEntry.objects.filter(
+                date__year=target_year,
+                entry_type="expense",
+                is_cancelled=False,
+                category_name=b.category_name,
+            ).aggregate(s=Sum("amount"))["s"]
+            or Decimal("0.00")
+        )
+        budget = b.budget_amount or Decimal("0.00")
+        pct = min(999, int((spent / budget) * 100)) if budget > 0 else 0
+        rows.append({
+            "kind": "Kategorie",
+            "label": b.category_name,
+            "budget": budget,
+            "spent": spent,
+            "remaining": budget - spent,
+            "pct": pct,
+            "status": "danger" if spent > budget else ("warning" if pct >= 80 else "ok"),
+        })
+    if apps.is_installed("cal_kit"):
+        try:
+            from cal_kit.models import Program
+            from cal_kit.services import get_program_billing_summary
+            for p in Program.objects.filter(budget_amount__gt=0).order_by("position", "title"):
+                ps = get_program_billing_summary(p)
+                budget = p.budget_amount or Decimal("0.00")
+                spent = ps["total_costs"]
+                pct = min(999, int((spent / budget) * 100)) if budget > 0 else 0
+                rows.append({
+                    "kind": "Programm",
+                    "label": p.title,
+                    "budget": budget,
+                    "spent": spent,
+                    "remaining": budget - spent,
+                    "pct": pct,
+                    "status": "danger" if spent > budget else ("warning" if pct >= 80 else "ok"),
+                })
+        except Exception:
+            pass
+    return rows
