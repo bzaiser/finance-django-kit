@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from .models import BusinessDocument, CategoryBudget, DonationReceipt, LedgerEntry, MembershipFee
+from .models import BusinessDocument, CategoryBudget, DonationReceipt, LedgerEntry, MembershipFee, MembershipTariff
 
 LIMIT_3_26 = Decimal("3000.00")
 LIMIT_3_26A = Decimal("840.00")
@@ -176,33 +176,171 @@ def get_account_balances(year: int | None = None) -> list[dict]:
         return []
 
 
-def generate_membership_fees(year: int, default_amount: Decimal = Decimal("60.00")) -> int:
+DEFAULT_MEMBERSHIP_TARIFFS = [
+    ("aktives-mitglied", "Aktives Mitglied", Decimal("62.00"), False, True, 10, "Ordentliches aktives Mitglied"),
+    ("foerdermitglied", "Fördermitglied", Decimal("31.00"), False, True, 20, "Fördernde Mitgliedschaft"),
+    ("familienmitglied", "Familienmitglied", Decimal("93.00"), True, True, 30, "Familienmitgliedschaft inkl. Angehörige"),
+    ("beitragsfrei", "Ehrenmitglied / Beitragsfrei", Decimal("0.00"), False, False, 40, "Beitragsfreie Mitgliedschaft"),
+]
+
+
+def seed_default_tariffs() -> list[MembershipTariff]:
+    if MembershipTariff.objects.exists():
+        return list(MembershipTariff.objects.all())
+    created = []
+    for slug, name, amount, is_family, show_app, order, desc in DEFAULT_MEMBERSHIP_TARIFFS:
+        obj, _ = MembershipTariff.objects.get_or_create(
+            slug=slug,
+            defaults={
+                "name": name,
+                "annual_amount": amount,
+                "is_family": is_family,
+                "is_active": True,
+                "show_in_application": show_app,
+                "sort_order": order,
+                "description": desc,
+            },
+        )
+        created.append(obj)
+    return created
+
+
+def sync_tariffs_to_membership_form() -> bool:
+    """Synchronisiert aktive Antrags-Tarife als Radio-Optionen ins list_kit-Formular 'mitgliedsantrag'."""
+    if not apps.is_installed("list_kit"):
+        return False
+    try:
+        from list_kit.models import ListTemplate
+        tpl = ListTemplate.objects.filter(slug="mitgliedsantrag").first()
+        if not tpl:
+            return False
+        tariffs = list(
+            MembershipTariff.objects.filter(is_active=True, show_in_application=True).order_by("sort_order", "name")
+        )
+        if not tariffs:
+            return False
+        opts = []
+        for t in tariffs:
+            amt_str = f"{t.annual_amount:.2f}".replace(".", ",")
+            if amt_str.endswith(",00"):
+                amt_str = amt_str[:-3]
+            opts.append(f"{t.name} ({amt_str} Euro)")
+        options_str = ", ".join(opts)
+        fields = list(tpl.custom_fields_json or [])
+        updated = False
+        for f in fields:
+            if isinstance(f, dict) and f.get("key") == "mitgliedsart":
+                f["options"] = options_str
+                updated = True
+                break
+        if updated:
+            tpl.custom_fields_json = fields
+            tpl.save(update_fields=["custom_fields_json"])
+        return updated
+    except Exception:
+        return False
+
+
+def match_tariff_from_text(raw_text: str) -> MembershipTariff | None:
+    """Ordnet einen Text aus dem Mitgliedsantrag (z. B. 'Aktives Mitglied (62 Euro)') dem passenden Tarif zu."""
+    txt = (raw_text or "").strip().lower()
+    if not txt:
+        return None
+    tariffs = list(MembershipTariff.objects.filter(is_active=True).order_by("sort_order", "name"))
+    for t in tariffs:
+        if t.slug.lower() == txt or t.name.lower() == txt:
+            return t
+    for t in tariffs:
+        if t.name.lower() in txt or txt.startswith(t.name.lower()):
+            return t
+    return None
+
+
+def _resolve_person_fee(person, tariff_map: dict, default_amount: Decimal | None = None):
+    tariff = tariff_map.get(person.membership_tariff_slug) if person.membership_tariff_slug else None
+    tariff_label = tariff.name if tariff else (person.membership_tariff_slug or "Standard")
+    tariff_slug = tariff.slug if tariff else (person.membership_tariff_slug or "")
+    if person.custom_fee_amount is not None:
+        amount = person.custom_fee_amount
+    elif tariff is not None:
+        amount = tariff.annual_amount
+    elif default_amount is not None and default_amount > Decimal("0.00"):
+        amount = default_amount
+    else:
+        return None, tariff_slug, tariff_label
+    return amount, tariff_slug, tariff_label
+
+
+def preview_membership_fees(year: int, default_amount: Decimal | None = None) -> dict:
+    """Berechnet Vorschau für die Beitragserzeugung ohne DB-Schreibzugriff."""
+    res = {
+        "year": year,
+        "to_create": [],
+        "already_exists": 0,
+        "exempt_or_zero": 0,
+        "missing_tariff": [],
+        "inactive_or_non_member": 0,
+        "total_amount": Decimal("0.00"),
+    }
+    if not apps.is_installed("domain_kit"):
+        return res
+    from domain_kit.models import Person
+
+    tariff_map = {t.slug: t for t in MembershipTariff.objects.all()}
+    existing_refs = set(MembershipFee.objects.filter(year=year).values_list("person_ref", flat=True))
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+
+    for p in Person.objects.all().order_by("last_name", "first_name", "id"):
+        if p.membership_status != "active":
+            res["inactive_or_non_member"] += 1
+            continue
+        if p.member_since and p.member_since > year_end:
+            res["inactive_or_non_member"] += 1
+            continue
+        if p.member_until and p.member_until < year_start:
+            res["inactive_or_non_member"] += 1
+            continue
+        pref = f"person:{p.id}"
+        if pref in existing_refs:
+            res["already_exists"] += 1
+            continue
+        amount, t_slug, t_label = _resolve_person_fee(p, tariff_map, default_amount=default_amount)
+        if amount is None:
+            res["missing_tariff"].append(p)
+            continue
+        if amount <= Decimal("0.00"):
+            res["exempt_or_zero"] += 1
+            continue
+        pm = "sepa" if (p.sepa_mandate_active and (p.iban or "").strip()) else "transfer"
+        res["to_create"].append({
+            "person": p,
+            "person_ref": pref,
+            "person_name": p.full_name,
+            "tariff_slug": t_slug,
+            "tariff_label": t_label,
+            "amount": amount,
+            "payment_method": pm,
+        })
+        res["total_amount"] += amount
+    return res
+
+
+def generate_membership_fees(year: int, default_amount: Decimal | None = None) -> int:
     if not apps.is_installed("domain_kit"):
         return 0
-    from domain_kit.models import Person
+    preview = preview_membership_fees(year, default_amount=default_amount)
     created = 0
-    for p in Person.objects.select_related("category").all():
-        cat_name = (p.category.name if p.category else "").strip().lower()
-        if any(skip in cat_name for skip in ("gast", "extern", "dienstleister", "lieferant", "partner")):
-            continue
-        fee_amount = default_amount
-        tariff = p.category.name if p.category else "Standard"
-        if p.category and p.category.value:
-            try:
-                parsed = Decimal(str(p.category.value).strip().replace(",", "."))
-                if parsed > Decimal("0.00"):
-                    fee_amount = parsed
-            except (InvalidOperation, ValueError):
-                pass
-        if fee_amount <= Decimal("0.00"):
-            continue
+    for item in preview["to_create"]:
         _, was_created = MembershipFee.objects.get_or_create(
             year=year,
-            person_ref=f"person:{p.id}",
+            person_ref=item["person_ref"],
             defaults={
-                "person_name": p.full_name,
-                "tariff_label": tariff,
-                "amount": fee_amount,
+                "person_name": item["person_name"],
+                "tariff_slug": item["tariff_slug"],
+                "tariff_label": item["tariff_label"],
+                "amount": item["amount"],
+                "payment_method": item["payment_method"],
             },
         )
         if was_created:

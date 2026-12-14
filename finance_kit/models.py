@@ -18,6 +18,12 @@ class FinanceSettings(models.Model):
     tax_office = models.CharField(max_length=120, blank=True, default="")
     iban = models.CharField(max_length=40, blank=True, default="")
     bic = models.CharField(max_length=16, blank=True, default="")
+    sepa_creditor_id = models.CharField(max_length=64, blank=True, default="")
+    sepa_remittance_template = models.CharField(
+        max_length=140,
+        blank=True,
+        default="Mitgliedsbeitrag {year} ({tariff})",
+    )
     exemption_date = models.DateField(null=True, blank=True)
     small_business_rule = models.BooleanField(default=True)
     show_npo_spheres = models.BooleanField(default=True)
@@ -195,19 +201,53 @@ class AssetDepreciation(models.Model):
         return f"{self.asset_title} ({self.annual_afa} €/J.)"
 
 
+class MembershipTariff(models.Model):
+    slug = models.SlugField(max_length=80, unique=True)
+    name = models.CharField(max_length=120)
+    annual_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    is_family = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True, db_index=True)
+    show_in_application = models.BooleanField(default=True)
+    sort_order = models.PositiveIntegerField(default=10)
+    description = models.CharField(max_length=240, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name", "id"]
+
+    def __str__(self):
+        return f"{self.name} ({self.annual_amount:.2f} €)"
+
+
 class MembershipFee(models.Model):
     STATUS_CHOICES = [
         ("open", "Offen"),
         ("paid", "Bezahlt"),
     ]
+    PAYMENT_METHOD_CHOICES = [
+        ("transfer", "Überweisung"),
+        ("sepa", "SEPA-Lastschrift"),
+        ("cash", "Bar"),
+        ("exempt", "Beitragsfrei"),
+    ]
 
     year = models.PositiveIntegerField(db_index=True)
     person_ref = models.CharField(max_length=64, db_index=True)
     person_name = models.CharField(max_length=160)
+    tariff_slug = models.CharField(max_length=80, blank=True, default="", db_index=True)
     tariff_label = models.CharField(max_length=80, blank=True, default="")
     amount = models.DecimalField(max_digits=10, decimal_places=2)
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PAYMENT_METHOD_CHOICES,
+        default="transfer",
+        db_index=True,
+    )
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="open", db_index=True)
     paid_date = models.DateField(null=True, blank=True)
+    sepa_batch_ref = models.CharField(max_length=64, blank=True, default="")
+    sepa_exported_at = models.DateTimeField(null=True, blank=True)
+    notes = models.CharField(max_length=240, blank=True, default="")
     ledger_entry = models.ForeignKey(
         LedgerEntry,
         null=True,

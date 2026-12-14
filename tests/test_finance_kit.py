@@ -199,6 +199,79 @@ class FinanceKitTests(TestCase):
         pdf = self.client.get(f"/finance/audit/{ar.id}/pdf/")
         self.assertEqual(pdf.status_code, 200)
 
+    def test_tariffs_crud_multiyear_fees_filters_and_sepa_xml(self):
+        from finance_kit.models import FinanceSettings, LedgerEntry, MembershipFee, MembershipTariff
+        from finance_kit.sepa import validate_iban
+
+        self.assertTrue(validate_iban("DE89370400440532013000"))
+        self.assertFalse(validate_iban("DE00000000000000000000"))
+
+        # Settings page seeds default tariffs and saves SEPA Creditor ID + custom tariff
+        r_set = self.client.get("/finance/settings/")
+        self.assertEqual(r_set.status_code, 200)
+        self.assertTrue(MembershipTariff.objects.filter(slug="aktives-mitglied").exists())
+
+        self.client.post("/finance/settings/", {
+            "action": "save_tariff",
+            "tariff_name": "Jugendmitglied",
+            "tariff_amount": "18.50",
+            "tariff_is_active": "1",
+            "tariff_show_in_application": "1",
+            "tariff_sort_order": "25",
+        })
+        self.assertTrue(MembershipTariff.objects.filter(name="Jugendmitglied", annual_amount=Decimal("18.50")).exists())
+
+        self.client.post("/finance/settings/", {
+            "org_name": "Kunstverein Test",
+            "iban": "DE89 3704 0044 0532 0130 00",
+            "bic": "COBADEFFXXX",
+            "sepa_creditor_id": "DE98ZZZ09999999999",
+            "sepa_remittance_template": "Beitrag {year} {tariff}",
+            "default_vat_rate": "19.00",
+        })
+        cfg = FinanceSettings.get_solo()
+        self.assertEqual(cfg.sepa_creditor_id, "DE98ZZZ09999999999")
+        self.assertEqual(cfg.iban, "DE89370400440532013000")
+
+        # Multi-year fees & filters & SEPA bulk mark_paid
+        MembershipFee.objects.create(
+            year=2025, person_ref="person:1", person_name="Anna Alt",
+            tariff_slug="aktives-mitglied", tariff_label="Aktives Mitglied",
+            amount=Decimal("60.00"), payment_method="transfer", status="paid", paid_date=date(2025, 2, 1),
+        )
+        MembershipFee.objects.create(
+            year=2026, person_ref="person:1", person_name="Anna Alt",
+            tariff_slug="aktives-mitglied", tariff_label="Aktives Mitglied",
+            amount=Decimal("62.00"), payment_method="sepa", status="open",
+        )
+        MembershipFee.objects.create(
+            year=2026, person_ref="person:2", person_name="Berta Bar",
+            tariff_slug="foerdermitglied", tariff_label="Fördermitglied",
+            amount=Decimal("31.00"), payment_method="transfer", status="open",
+        )
+
+        r_all = self.client.get("/finance/fees/?year=all&person_ref=person:1")
+        self.assertEqual(r_all.status_code, 200)
+        self.assertContains(r_all, "60,00")
+        self.assertContains(r_all, "62,00")
+        self.assertNotContains(r_all, "Berta Bar")
+
+        r_sepa = self.client.get("/finance/fees/?year=2026&payment=sepa")
+        self.assertContains(r_sepa, "Anna Alt")
+        self.assertNotContains(r_sepa, "Berta Bar")
+
+        # Bulk mark SEPA paid
+        self.client.post("/finance/fees/", {
+            "action": "mark_sepa_paid",
+            "year": "2026",
+            "account_ref": "bank:1",
+            "booking_date": "2026-03-01",
+        })
+        f_anna_26 = MembershipFee.objects.get(year=2026, person_ref="person:1")
+        self.assertEqual(f_anna_26.status, "paid")
+        self.assertIsNotNone(f_anna_26.ledger_entry)
+        self.assertEqual(MembershipFee.objects.get(year=2026, person_ref="person:2").status, "open")
+
 
 if __name__ == "__main__":
     from django.test.runner import DiscoverRunner

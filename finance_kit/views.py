@@ -1,16 +1,30 @@
 import csv
+from datetime import date as _date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.apps import apps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db.models import Q, Sum
 from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils import timezone
+from django.utils.text import slugify
 from django.views.decorators.http import require_POST
 
-from .models import AssetDepreciation, AuditReport, BusinessDocument, CategoryBudget, DonationReceipt, FinanceSettings, LedgerEntry, MembershipFee
+from .models import (
+    AssetDepreciation,
+    AuditReport,
+    BusinessDocument,
+    CategoryBudget,
+    DonationReceipt,
+    FinanceSettings,
+    LedgerEntry,
+    MembershipFee,
+    MembershipTariff,
+)
+from .sepa import build_sepa_direct_debit_xml
 from .services import (
     cancel_ledger_entry,
     convert_business_doc,
@@ -27,8 +41,11 @@ from .services import (
     get_sphere_summary,
     import_bank_csv,
     next_doc_number,
+    preview_membership_fees,
     reset_account_ledger,
+    seed_default_tariffs,
     seed_finance_categories,
+    sync_tariffs_to_membership_form,
 )
 
 
@@ -710,6 +727,55 @@ def finance_settings_view(request):
             CategoryBudget.objects.filter(pk=request.POST.get("budget_id")).delete()
             messages.success(request, "Budget entfernt.")
             return redirect("finance_kit:settings")
+        if action == "save_tariff":
+            t_id = (request.POST.get("tariff_id") or "").strip()
+            t_name = (request.POST.get("tariff_name") or "").strip()[:120]
+            t_amount = _dec(request.POST.get("tariff_amount"), Decimal("0.00"))
+            t_is_family = bool(request.POST.get("tariff_is_family"))
+            t_is_active = bool(request.POST.get("tariff_is_active"))
+            t_show_app = bool(request.POST.get("tariff_show_in_application"))
+            t_desc = (request.POST.get("tariff_description") or "").strip()[:240]
+            try:
+                t_order = int(request.POST.get("tariff_sort_order") or 10)
+            except ValueError:
+                t_order = 10
+            if t_name:
+                if t_id.isdigit():
+                    tariff = get_object_or_404(MembershipTariff, pk=int(t_id))
+                    tariff.name = t_name
+                    tariff.annual_amount = max(Decimal("0.00"), t_amount)
+                    tariff.is_family = t_is_family
+                    tariff.is_active = t_is_active
+                    tariff.show_in_application = t_show_app
+                    tariff.sort_order = max(0, t_order)
+                    tariff.description = t_desc
+                    tariff.save()
+                else:
+                    base_slug = slugify(t_name)[:70] or "tarif"
+                    slug = base_slug
+                    idx = 2
+                    while MembershipTariff.objects.filter(slug=slug).exists():
+                        slug = f"{base_slug[:64]}-{idx}"
+                        idx += 1
+                    MembershipTariff.objects.create(
+                        slug=slug,
+                        name=t_name,
+                        annual_amount=max(Decimal("0.00"), t_amount),
+                        is_family=t_is_family,
+                        is_active=True if not t_id else t_is_active,
+                        show_in_application=t_show_app,
+                        sort_order=max(0, t_order),
+                        description=t_desc,
+                    )
+                synced = sync_tariffs_to_membership_form()
+                sync_hint = " (Mitgliedsantrag-Formular synchronisiert)" if synced else ""
+                messages.success(request, f"Tarif „{t_name}“ gespeichert{sync_hint}.")
+            return redirect("finance_kit:settings")
+        if action == "delete_tariff":
+            MembershipTariff.objects.filter(pk=request.POST.get("tariff_id")).delete()
+            sync_tariffs_to_membership_form()
+            messages.success(request, "Tarif gelöscht.")
+            return redirect("finance_kit:settings")
         cfg.org_name = (request.POST.get("org_name") or cfg.org_name).strip()[:160]
         cfg.org_address = (request.POST.get("org_address") or "").strip()
         cfg.org_street = (request.POST.get("org_street") or "").strip()[:160]
@@ -720,8 +786,10 @@ def finance_settings_view(request):
         cfg.tax_number = (request.POST.get("tax_number") or "").strip()[:80]
         cfg.vat_id = (request.POST.get("vat_id") or "").strip()[:40]
         cfg.tax_office = (request.POST.get("tax_office") or "").strip()[:120]
-        cfg.iban = (request.POST.get("iban") or "").strip()[:40]
-        cfg.bic = (request.POST.get("bic") or "").strip()[:16]
+        cfg.iban = "".join((request.POST.get("iban") or "").upper().split())[:40]
+        cfg.bic = "".join((request.POST.get("bic") or "").upper().split())[:16]
+        cfg.sepa_creditor_id = "".join((request.POST.get("sepa_creditor_id") or "").upper().split())[:64]
+        cfg.sepa_remittance_template = (request.POST.get("sepa_remittance_template") or "Mitgliedsbeitrag {year} ({tariff})").strip()[:140]
         cfg.exemption_date = request.POST.get("exemption_date") or None
         cfg.small_business_rule = bool(request.POST.get("small_business_rule"))
         cfg.show_npo_spheres = bool(request.POST.get("show_npo_spheres"))
@@ -729,12 +797,15 @@ def finance_settings_view(request):
         cfg.save()
         messages.success(request, "Finanz-Einstellungen gespeichert.")
         return redirect("finance_kit:settings")
+    seed_default_tariffs()
     opts = get_domain_options()
     budgets = CategoryBudget.objects.filter(year=year)
+    tariffs = list(MembershipTariff.objects.all())
     return render(request, "finance_kit/settings.html", {
         "cfg": cfg,
         "year": year,
         "budgets": budgets,
+        "tariffs": tariffs,
         "domain_opts": opts,
         "active_tab": "settings",
     })
@@ -745,19 +816,30 @@ def fees_view(request):
     if not _has_finance_access(request.user):
         return HttpResponseForbidden("Kein Zugriff.")
     can_write = _has_finance_access(request.user, write=True)
-    year = int(request.GET.get("year") or request.POST.get("year") or timezone.localdate().year)
+    seed_default_tariffs()
+    today = timezone.localdate()
+    raw_year = (request.GET.get("year") or request.POST.get("year") or str(today.year)).strip()
+    show_all_years = raw_year == "all"
+    try:
+        year = today.year if show_all_years else int(raw_year)
+    except ValueError:
+        year = today.year
+        show_all_years = False
 
     if request.method == "POST":
         if not can_write:
             return HttpResponseForbidden("Schreibzugriff verweigert.")
         action = request.POST.get("action") or ""
         if action == "generate":
-            cnt = generate_membership_fees(year, _dec(request.POST.get("default_amount"), Decimal("60.00")))
-            messages.success(request, f"{cnt} Beitragssatz/Beitragssätze für {year} erzeugt.")
+            raw_def = (request.POST.get("default_amount") or "").strip()
+            def_amt = _dec(raw_def, Decimal("0.00")) if raw_def else None
+            if def_amt is not None and def_amt <= Decimal("0.00"):
+                def_amt = None
+            cnt = generate_membership_fees(year, default_amount=def_amt)
+            messages.success(request, f"{cnt} neuer Beitragssatz / neue Beitragssätze für {year} erzeugt (bestehende unverändert).")
         elif action == "mark_paid":
             fee = get_object_or_404(MembershipFee, pk=request.POST.get("pk"))
             if fee.status != "paid":
-                today = timezone.localdate()
                 entry = LedgerEntry.objects.create(
                     date=today,
                     entry_type="income",
@@ -777,6 +859,39 @@ def fees_view(request):
                 fee.ledger_entry = entry
                 fee.save(update_fields=["status", "paid_date", "ledger_entry"])
                 messages.success(request, f"Beitrag für {fee.person_name} als bezahlt verbucht ({entry.receipt_number}).")
+        elif action == "mark_sepa_paid":
+            acc_ref = (request.POST.get("account_ref") or "").strip()[:64]
+            raw_bdate = (request.POST.get("booking_date") or "").strip()
+            try:
+                bdate = _date.fromisoformat(raw_bdate) if raw_bdate else today
+            except ValueError:
+                bdate = today
+            sepa_qs = MembershipFee.objects.filter(year=year, status="open", payment_method="sepa")
+            batch_filter = (request.POST.get("sepa_batch_ref") or "").strip()
+            if batch_filter:
+                sepa_qs = sepa_qs.filter(sepa_batch_ref=batch_filter)
+            booked = 0
+            for fee in sepa_qs:
+                entry = LedgerEntry.objects.create(
+                    date=bdate,
+                    entry_type="income",
+                    sphere="ideell",
+                    amount=fee.amount,
+                    description=f"SEPA-Lastschrift Mitgliedsbeitrag {fee.year}: {fee.person_name}",
+                    category_name="Mitgliedsbeiträge",
+                    receipt_number=next_doc_number("BEL", LedgerEntry, "receipt_number"),
+                    account_ref=acc_ref,
+                    person_ref=fee.person_ref,
+                    person_name=fee.person_name[:140],
+                    source_ref=f"fee:{fee.year}:{fee.person_ref}",
+                    created_by=request.user,
+                )
+                fee.status = "paid"
+                fee.paid_date = bdate
+                fee.ledger_entry = entry
+                fee.save(update_fields=["status", "paid_date", "ledger_entry"])
+                booked += 1
+            messages.success(request, f"{booked} SEPA-Beitrag/Beiträge für {year} als bezahlt verbucht.")
         elif action == "send_reminders":
             sent = 0
             if apps.is_installed("domain_kit"):
@@ -784,7 +899,7 @@ def fees_view(request):
                 from django.core.mail import send_mail
                 from domain_kit.models import Person
                 cfg = FinanceSettings.get_solo()
-                open_fees = MembershipFee.objects.filter(year=year, status="open")
+                open_fees = MembershipFee.objects.filter(year=year, status="open").exclude(payment_method="sepa")
                 for f in open_fees:
                     if not f.person_ref.startswith("person:"):
                         continue
@@ -802,7 +917,7 @@ def fees_view(request):
                             sent += 1
                         except Exception:
                             pass
-            messages.success(request, f"{sent} Zahlungserinnerung(en) versendet.")
+            messages.success(request, f"{sent} Zahlungserinnerung(en) an Überweiser versendet.")
         elif action == "delete_fee":
             fee = get_object_or_404(MembershipFee, pk=request.POST.get("pk"))
             if fee.status == "paid":
@@ -814,18 +929,107 @@ def fees_view(request):
         elif action == "delete_open":
             deleted, _ = MembershipFee.objects.filter(year=year, status="open").delete()
             messages.success(request, f"{deleted} offene(r) Beitragssatz/Beitragssätze für {year} gelöscht.")
-        return redirect(f"{request.path}?year={year}")
+        return redirect(f"{request.path}?year={'all' if show_all_years else year}")
 
-    fees = MembershipFee.objects.filter(year=year)
+    base_qs = MembershipFee.objects.select_related("ledger_entry").all()
+    if not show_all_years:
+        base_qs = base_qs.filter(year=year)
+
+    q = (request.GET.get("q") or "").strip()
+    status_filter = (request.GET.get("status") or "").strip()
+    tariff_filter = (request.GET.get("tariff") or "").strip()
+    payment_filter = (request.GET.get("payment") or "").strip()
+    person_ref_filter = (request.GET.get("person_ref") or "").strip()
+
+    fees = base_qs
+    if q:
+        fees = fees.filter(Q(person_name__icontains=q) | Q(tariff_label__icontains=q) | Q(sepa_batch_ref__icontains=q))
+    if status_filter in ("open", "paid"):
+        fees = fees.filter(status=status_filter)
+    if tariff_filter:
+        fees = fees.filter(Q(tariff_slug=tariff_filter) | Q(tariff_label__iexact=tariff_filter))
+    if payment_filter in ("transfer", "sepa", "cash", "exempt"):
+        fees = fees.filter(payment_method=payment_filter)
+    if person_ref_filter:
+        fees = fees.filter(person_ref=person_ref_filter)
+    fees = fees.order_by("-year", "person_name", "id") if show_all_years else fees.order_by("person_name", "id")
+
+    db_years = set(MembershipFee.objects.values_list("year", flat=True).distinct())
+    available_years = sorted(db_years | {today.year - 1, today.year, today.year + 1}, reverse=True)
+
+    open_count = base_qs.filter(status="open").count()
+    paid_count = base_qs.filter(status="paid").count()
+    open_sepa_qs = base_qs.filter(status="open", payment_method="sepa")
+    open_sepa_count = open_sepa_qs.count()
+    open_sepa_sum = open_sepa_qs.aggregate(s=Sum("amount"))["s"] or Decimal("0.00")
+    total_paid_sum = base_qs.filter(status="paid").aggregate(s=Sum("amount"))["s"] or Decimal("0.00")
+    total_open_sum = base_qs.filter(status="open").aggregate(s=Sum("amount"))["s"] or Decimal("0.00")
+
+    gen_preview = preview_membership_fees(year) if (can_write and not show_all_years) else None
+    cfg = FinanceSettings.get_solo()
+    default_collection_date = today + timedelta(days=5)
+
     return render(request, "finance_kit/fees.html", {
         "year": year,
+        "show_all_years": show_all_years,
+        "available_years": available_years,
         "fees": fees,
-        "open_count": fees.filter(status="open").count(),
-        "paid_count": fees.filter(status="paid").count(),
+        "open_count": open_count,
+        "paid_count": paid_count,
+        "open_sepa_count": open_sepa_count,
+        "open_sepa_sum": open_sepa_sum,
+        "total_paid_sum": total_paid_sum,
+        "total_open_sum": total_open_sum,
+        "tariffs": list(MembershipTariff.objects.all()),
+        "q": q,
+        "status_filter": status_filter,
+        "tariff_filter": tariff_filter,
+        "payment_filter": payment_filter,
+        "person_ref_filter": person_ref_filter,
+        "gen_preview": gen_preview,
+        "cfg": cfg,
+        "default_collection_date": default_collection_date,
         "domain_opts": get_domain_options(),
         "can_write": can_write,
         "active_tab": "fees",
     })
+
+
+@login_required
+def fees_sepa_xml_view(request):
+    if not _has_finance_access(request.user, write=True):
+        return HttpResponseForbidden("Schreibzugriff verweigert.")
+    today = timezone.localdate()
+    try:
+        year = int(request.POST.get("year") or request.GET.get("year") or today.year)
+    except ValueError:
+        year = today.year
+    raw_cdate = (request.POST.get("collection_date") or request.GET.get("collection_date") or "").strip()
+    try:
+        collection_date = _date.fromisoformat(raw_cdate) if raw_cdate else (today + timedelta(days=5))
+    except ValueError:
+        collection_date = today + timedelta(days=5)
+    seq_type = (request.POST.get("sequence_type") or request.GET.get("sequence_type") or "RCUR").strip().upper()
+
+    cfg = FinanceSettings.get_solo()
+    open_sepa_fees = list(MembershipFee.objects.filter(year=year, status="open", payment_method="sepa").order_by("person_name", "id"))
+    result = build_sepa_direct_debit_xml(cfg, open_sepa_fees, collection_date=collection_date, sequence_type=seq_type)
+    if not result["ok"]:
+        for err in result["errors"]:
+            messages.error(request, err)
+        return redirect(f"/finance/fees/?year={year}")
+
+    now = timezone.now()
+    batch_ref = result["batch_ref"]
+    for item in result["included"]:
+        f = item["fee"]
+        f.sepa_batch_ref = batch_ref
+        f.sepa_exported_at = now
+        f.save(update_fields=["sepa_batch_ref", "sepa_exported_at"])
+
+    resp = HttpResponse(result["xml"], content_type="application/xml; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="sepa-lastschrift-{year}-{batch_ref}.xml"'
+    return resp
 
 
 @login_required

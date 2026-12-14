@@ -12,6 +12,7 @@ urlpatterns = [
     path("ledger/import-csv/", views.ledger_import_csv_view, name="ledger_import_csv"),
     path("ledger/import-einvoice/", views.ledger_import_einvoice_view, name="ledger_import_einvoice"),
     path("fees/", views.fees_view, name="fees"),
+    path("fees/sepa-xml/", views.fees_sepa_xml_view, name="fees_sepa_xml"),
     path("audit/", views.audit_view, name="audit"),
     path("audit/<int:pk>/pdf/", views.audit_report_pdf_view, name="audit_report_pdf"),
     path("donations/", views.donations_view, name="donations"),

@@ -25,6 +25,8 @@
                 <div class="col-md-5"><label class="form-label small">IBAN (SEPA)</label><input type="text" name="iban" class="form-control form-control-sm font-monospace" value="{{ cfg.iban }}" placeholder="DE89 3704 0044 0532 0130 00"></div>
                 <div class="col-md-3"><label class="form-label small">BIC (optional)</label><input type="text" name="bic" class="form-control form-control-sm font-monospace" value="{{ cfg.bic }}" placeholder="COBADEFFXXX"></div>
                 <div class="col-md-4"><label class="form-label small">E-Mail (E-Rechnung-Absender)</label><input type="email" name="org_email" class="form-control form-control-sm" value="{{ cfg.org_email }}" placeholder="finanzen@verein.de"></div>
+                <div class="col-md-5"><label class="form-label small">SEPA-Gläubiger-ID (für Bankeinzug / pain.008)</label><input type="text" name="sepa_creditor_id" class="form-control form-control-sm font-monospace" value="{{ cfg.sepa_creditor_id }}" placeholder="z. B. DE98ZZZ09999999999"></div>
+                <div class="col-md-7"><label class="form-label small">SEPA-Verwendungszweck (Platzhalter: {year}, {tariff}, {name})</label><input type="text" name="sepa_remittance_template" class="form-control form-control-sm" value="{{ cfg.sepa_remittance_template }}" placeholder="Mitgliedsbeitrag {year} ({tariff})"></div>
             </div>
         </div>
         <div class="col-12 d-flex flex-column gap-2">
@@ -40,6 +42,85 @@
     </div>
     <div class="card-footer text-end"><button type="submit" class="btn btn-primary rounded-pill px-4">Speichern</button></div>
 </form>
+
+<div class="card shadow-sm mt-3">
+    <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-tags me-1 text-primary"></i>Mitgliedsbeitrag-Tarife (Preise zentral pflegen)</span>
+        <span class="small fw-normal opacity-75">Synchronisiert automatisch das Mitgliedsantrag-Formular</span>
+    </div>
+    <div class="card-body">
+        <p class="small text-muted mb-3">Preisänderungen gelten automatisch für künftige Beitragsjahre und den öffentlichen Mitgliedsantrag. Bereits erzeugte bzw. bezahlte historische Beiträge bleiben unverändert.</p>
+        <form method="post" class="row g-2 align-items-end mb-3 pb-3 border-bottom">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="save_tariff">
+            <input type="hidden" name="tariff_is_active" value="1">
+            <div class="col-md-3">
+                <label class="form-label small">Neuer Tarif-Name</label>
+                <input type="text" name="tariff_name" class="form-control form-control-sm" placeholder="z. B. Jugendmitglied" required>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">Jahresbeitrag (€)</label>
+                <input type="number" step="0.01" min="0" name="tariff_amount" class="form-control form-control-sm" placeholder="25.00" required>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small">Beschreibung (optional)</label>
+                <input type="text" name="tariff_description" class="form-control form-control-sm" placeholder="Kurzinfo">
+            </div>
+            <div class="col-md-3 d-flex flex-column gap-1">
+                <div class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" name="tariff_show_in_application" value="1" id="newTariffApp" checked>
+                    <label class="form-check-label small" for="newTariffApp">Im Mitgliedsantrag zeigen</label>
+                </div>
+                <div class="form-check mb-0">
+                    <input class="form-check-input" type="checkbox" name="tariff_is_family" value="1" id="newTariffFam">
+                    <label class="form-check-label small" for="newTariffFam">Familientarif</label>
+                </div>
+            </div>
+            <div class="col-md-1">
+                <button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill" title="Tarif anlegen">+</button>
+            </div>
+        </form>
+        {% if tariffs %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead><tr><th>Tarif</th><th style="width: 130px;">Jahresbeitrag (€)</th><th>Optionen</th><th style="width: 75px;">Reihe</th><th class="text-end">Aktion</th></tr></thead>
+                <tbody>
+                    {% for t in tariffs %}
+                    <tr>
+                        <td colspan="5" class="p-0">
+                            <form method="post" class="row g-2 align-items-center p-2 m-0">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="save_tariff">
+                                <input type="hidden" name="tariff_id" value="{{ t.id }}">
+                                <div class="col-md-3">
+                                    <input type="text" name="tariff_name" value="{{ t.name }}" class="form-control form-control-sm fw-semibold" required>
+                                    <input type="text" name="tariff_description" value="{{ t.description }}" class="form-control form-control-sm mt-1 text-muted" placeholder="Beschreibung">
+                                </div>
+                                <div class="col-md-2">
+                                    <input type="number" step="0.01" min="0" name="tariff_amount" value="{{ t.annual_amount|stringformat:'.2f' }}" class="form-control form-control-sm text-end fw-bold">
+                                </div>
+                                <div class="col-md-4 d-flex flex-wrap gap-3 small">
+                                    <label class="form-check-label"><input type="checkbox" name="tariff_is_active" value="1" class="form-check-input me-1" {% if t.is_active %}checked{% endif %}>Aktiv</label>
+                                    <label class="form-check-label"><input type="checkbox" name="tariff_show_in_application" value="1" class="form-check-input me-1" {% if t.show_in_application %}checked{% endif %}>Im Antrag</label>
+                                    <label class="form-check-label"><input type="checkbox" name="tariff_is_family" value="1" class="form-check-input me-1" {% if t.is_family %}checked{% endif %}>Familie</label>
+                                </div>
+                                <div class="col-md-1">
+                                    <input type="number" min="0" name="tariff_sort_order" value="{{ t.sort_order }}" class="form-control form-control-sm">
+                                </div>
+                                <div class="col-md-2 text-end d-flex justify-content-end gap-1">
+                                    <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill px-2" title="Speichern"><i class="bi bi-check-lg"></i></button>
+                                    <button type="submit" formaction="" name="action" value="delete_tariff" class="btn btn-sm btn-outline-danger rounded-pill px-2" onclick="return confirm('Tarif {{ t.name|escapejs }} wirklich löschen?');" title="Löschen"><i class="bi bi-trash"></i></button>
+                                </div>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+    </div>
+</div>
 
 <div class="card shadow-sm mt-3">
     <div class="card-header fw-bold"><i class="bi bi-speedometer2 me-1 text-primary"></i>Jahresbudgets nach Kategorie ({{ year }})</div>

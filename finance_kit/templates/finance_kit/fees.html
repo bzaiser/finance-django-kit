@@ -1,33 +1,98 @@
 {% extends "design_studio/layouts/base.html" %}
-{% block title %}Mitgliedsbeiträge ({{ year }}){% endblock %}
+{% block title %}Mitgliedsbeiträge ({% if show_all_years %}Historie{% else %}{{ year }}{% endif %}){% endblock %}
 {% block content %}
 {% include "finance_kit/includes/_finance_tabs.html" %}
 <div class="ds-tab-panel">
 
+<div class="card shadow-sm mb-3">
+    <div class="card-body p-3">
+        <form method="get" class="row g-2 align-items-center">
+            <div class="col-6 col-md-2">
+                <select name="year" class="form-select form-select-sm fw-semibold" onchange="this.form.submit()" title="Beitragsjahr wählen">
+                    {% for y in available_years %}
+                    <option value="{{ y }}" {% if not show_all_years and year == y %}selected{% endif %}>Jahr {{ y }}</option>
+                    {% endfor %}
+                    <option value="all" {% if show_all_years %}selected{% endif %}>Alle Jahre (Historie)</option>
+                </select>
+            </div>
+            <div class="col-6 col-md-3">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text bg-transparent"><i class="bi bi-search text-muted"></i></span>
+                    <input type="search" name="q" value="{{ q }}" class="form-control" placeholder="Mitglied, Tarif, SEPA-Batch…">
+                </div>
+            </div>
+            <div class="col-4 col-md-2">
+                <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">Alle Status</option>
+                    <option value="open" {% if status_filter == 'open' %}selected{% endif %}>Offen</option>
+                    <option value="paid" {% if status_filter == 'paid' %}selected{% endif %}>Bezahlt</option>
+                </select>
+            </div>
+            <div class="col-4 col-md-2">
+                <select name="tariff" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">Alle Tarife</option>
+                    {% for t in tariffs %}
+                    <option value="{{ t.slug }}" {% if tariff_filter == t.slug %}selected{% endif %}>{{ t.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-4 col-md-2">
+                <select name="payment" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">Alle Zahlungsarten</option>
+                    <option value="sepa" {% if payment_filter == 'sepa' %}selected{% endif %}>SEPA-Lastschrift</option>
+                    <option value="transfer" {% if payment_filter == 'transfer' %}selected{% endif %}>Überweisung</option>
+                    <option value="cash" {% if payment_filter == 'cash' %}selected{% endif %}>Bar</option>
+                </select>
+            </div>
+            <div class="col-12 col-md-1 text-end">
+                {% if q or status_filter or tariff_filter or payment_filter or person_ref_filter %}
+                <a href="{% url 'finance_kit:fees' %}?year={% if show_all_years %}all{% else %}{{ year }}{% endif %}" class="btn btn-sm btn-outline-secondary rounded-pill w-100" title="Filter zurücksetzen"><i class="bi bi-x-lg"></i></a>
+                {% else %}
+                <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill w-100"><i class="bi bi-funnel"></i></button>
+                {% endif %}
+            </div>
+        </form>
+        {% if person_ref_filter %}
+        <div class="mt-2 small d-flex align-items-center gap-2">
+            <span class="badge bg-info-subtle text-info-emphasis border">Historie für einzelnes Mitglied aktiv</span>
+            <a href="{% url 'finance_kit:fees' %}?year={% if show_all_years %}all{% else %}{{ year }}{% endif %}" class="text-decoration-none">Alle Mitglieder zeigen</a>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
 <div class="card shadow-sm">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <span class="fw-bold"><i class="bi bi-people me-1 text-primary"></i>Mitgliedsbeiträge {{ year }} ({{ paid_count }} bezahlt · {{ open_count }} offen)</span>
-        {% if can_write %}
+        <span class="fw-bold">
+            <i class="bi bi-people me-1"></i>
+            Mitgliedsbeiträge {% if show_all_years %}Alle Jahre (Historie){% else %}{{ year }}{% endif %}
+            <span class="badge ds-header-badge ms-1">{{ paid_count }} bezahlt ({{ total_paid_sum|floatformat:2 }} €) · {{ open_count }} offen ({{ total_open_sum|floatformat:2 }} €)</span>
+        </span>
+        {% if can_write and not show_all_years %}
         <div class="d-flex flex-wrap gap-2">
-            <form method="post" class="d-flex align-items-center gap-2">
-                {% csrf_token %}
-                <input type="hidden" name="action" value="generate">
-                <input type="hidden" name="year" value="{{ year }}">
-                <input type="text" name="default_amount" value="60.00" class="form-control form-control-sm" style="width: 80px;" title="Standardbeitrag €">
-                <button type="submit" class="btn btn-sm btn-primary rounded-pill"><i class="bi bi-plus-lg me-1"></i>Beitragsliste {{ year }} aus Personen erzeugen</button>
-            </form>
+            <button type="button" class="btn btn-sm btn-primary rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#generateFeesModal">
+                <i class="bi bi-plus-lg me-1"></i>Beitragsliste {{ year }} erzeugen{% if gen_preview and gen_preview.to_create %} ({{ gen_preview.to_create|length }} neu){% endif %}
+            </button>
+            {% if open_sepa_count %}
+            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaExportModal">
+                <i class="bi bi-bank me-1"></i>SEPA-XML ({{ open_sepa_count }})
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaBookModal">
+                <i class="bi bi-check2-all me-1"></i>SEPA bezahlt buchen
+            </button>
+            {% endif %}
             {% if open_count %}
-            <form method="post" onsubmit="return confirm('Zahlungserinnerung an alle offenen Mitglieder per E-Mail senden?');">
+            <form method="post" onsubmit="return confirm('Zahlungserinnerung an alle offenen Überweiser (ohne SEPA-Mandat) per E-Mail senden?');">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="send_reminders">
                 <input type="hidden" name="year" value="{{ year }}">
-                <button type="submit" class="btn btn-sm btn-outline-warning rounded-pill"><i class="bi bi-envelope me-1"></i>Erinnerungen senden</button>
+                <button type="submit" class="btn btn-sm btn-outline-light rounded-pill"><i class="bi bi-envelope me-1"></i>Erinnerungen</button>
             </form>
             <form method="post" onsubmit="return confirm('Alle offenen Beiträge für {{ year }} wirklich löschen? Bezahlte Beiträge bleiben erhalten.');">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="delete_open">
                 <input type="hidden" name="year" value="{{ year }}">
-                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill"><i class="bi bi-trash3 me-1"></i>Offene löschen</button>
+                <button type="submit" class="btn btn-sm btn-outline-light rounded-pill"><i class="bi bi-trash3 me-1"></i>Offene löschen</button>
             </form>
             {% endif %}
         </div>
@@ -35,12 +100,38 @@
     </div>
     <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0">
-            <thead><tr><th>Mitglied</th><th>Tarif / Kategorie</th><th class="text-end">Betrag</th><th>Status</th><th>Bezahlt am</th><th class="text-end">Aktion</th></tr></thead>
+            <thead>
+                <tr>
+                    {% if show_all_years %}<th>Jahr</th>{% endif %}
+                    <th>Mitglied</th>
+                    <th>Tarif</th>
+                    <th>Zahlungsart</th>
+                    <th class="text-end">Betrag</th>
+                    <th>Status</th>
+                    <th>Bezahlt am</th>
+                    <th class="text-end">Aktion</th>
+                </tr>
+            </thead>
             <tbody>
                 {% for f in fees %}
                 <tr>
-                    <td class="fw-semibold">{{ f.person_name }}</td>
+                    {% if show_all_years %}<td class="fw-bold">{{ f.year }}</td>{% endif %}
+                    <td class="fw-semibold">
+                        <a href="{% url 'finance_kit:fees' %}?year=all&person_ref={{ f.person_ref|urlencode }}" class="text-decoration-none text-reset" title="Komplette Beitragshistorie dieses Mitglieds anzeigen">
+                            {{ f.person_name }} <i class="bi bi-clock-history small text-muted ms-1"></i>
+                        </a>
+                    </td>
                     <td class="small">{{ f.tariff_label|default:"Standard" }}</td>
+                    <td class="small">
+                        {% if f.payment_method == 'sepa' %}
+                        <span class="badge bg-primary-subtle text-primary-emphasis border"><i class="bi bi-bank me-1"></i>SEPA</span>
+                        {% if f.sepa_batch_ref %}<span class="text-muted ms-1" style="font-size: 0.72rem;" title="SEPA-XML exportiert am {{ f.sepa_exported_at|date:'d.m.Y H:i' }}">{{ f.sepa_batch_ref }}</span>{% endif %}
+                        {% elif f.payment_method == 'cash' %}
+                        <span class="badge bg-body-secondary text-body border">Bar</span>
+                        {% else %}
+                        <span class="badge bg-body-secondary text-body border">Überweisung</span>
+                        {% endif %}
+                    </td>
                     <td class="text-end fw-bold">{{ f.amount|floatformat:2 }} €</td>
                     <td>{% if f.status == 'paid' %}<span class="badge text-bg-success">Bezahlt</span>{% else %}<span class="badge text-bg-warning">Offen</span>{% endif %}</td>
                     <td class="small">{{ f.paid_date|date:"d.m.Y"|default:"—" }}</td>
@@ -49,19 +140,19 @@
                         <form method="post" class="d-inline-flex gap-1 align-items-center">
                             {% csrf_token %}
                             <input type="hidden" name="action" value="mark_paid">
-                            <input type="hidden" name="year" value="{{ year }}">
+                            <input type="hidden" name="year" value="{% if show_all_years %}all{% else %}{{ year }}{% endif %}">
                             <input type="hidden" name="pk" value="{{ f.id }}">
                             {% if domain_opts.accounts %}
                             <select name="account_ref" class="form-select form-select-sm py-0" style="width: 140px;">
                                 {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
                             </select>
                             {% endif %}
-                            <button type="submit" class="btn btn-sm btn-outline-success rounded-pill">€ Bezahlt buchen</button>
+                            <button type="submit" class="btn btn-sm btn-outline-success rounded-pill">€ Bezahlt</button>
                         </form>
                         <form method="post" class="d-inline ms-1" onsubmit="return confirm('Offenen Beitrag für {{ f.person_name|escapejs }} wirklich löschen?');">
                             {% csrf_token %}
                             <input type="hidden" name="action" value="delete_fee">
-                            <input type="hidden" name="year" value="{{ year }}">
+                            <input type="hidden" name="year" value="{% if show_all_years %}all{% else %}{{ year }}{% endif %}">
                             <input type="hidden" name="pk" value="{{ f.id }}">
                             <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill" title="Offenen Beitrag löschen"><i class="bi bi-trash3"></i></button>
                         </form>
@@ -71,11 +162,141 @@
                     </td>
                 </tr>
                 {% empty %}
-                <tr><td colspan="6" class="text-center text-muted small py-3">Noch keine Beiträge für {{ year }} erzeugt.</td></tr>
+                <tr><td colspan="{% if show_all_years %}8{% else %}7{% endif %}" class="text-center text-muted small py-4">Keine Beiträge für diese Auswahl vorhanden.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
 </div>
 </div>
+
+{% if can_write and not show_all_years and gen_preview %}
+{# Vorschau-Modal: Beitragsliste erzeugen #}
+<div class="modal fade" id="generateFeesModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <form method="post" class="modal-content">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="generate">
+            <input type="hidden" name="year" value="{{ year }}">
+            <div class="modal-header py-2 px-3">
+                <h5 class="modal-title fs-6 fw-bold"><i class="bi bi-people text-primary me-2"></i>Beitragsliste {{ year }} aus aktiven Mitgliedern erzeugen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3">
+                <div class="row g-2 mb-3 text-center">
+                    <div class="col-4"><div class="p-2 border rounded-3"><div class="h5 fw-bold text-primary mb-0">{{ gen_preview.to_create|length }}</div><div class="small text-muted">Neu anzulegen ({{ gen_preview.total_amount|floatformat:2 }} €)</div></div></div>
+                    <div class="col-4"><div class="p-2 border rounded-3"><div class="h5 fw-bold text-success mb-0">{{ gen_preview.already_exists }}</div><div class="small text-muted">Bereits in {{ year }} vorhanden</div></div></div>
+                    <div class="col-4"><div class="p-2 border rounded-3"><div class="h5 fw-bold text-secondary mb-0">{{ gen_preview.exempt_or_zero }}</div><div class="small text-muted">Beitragsfrei / 0,00 €</div></div></div>
+                </div>
+                {% if gen_preview.missing_tariff %}
+                <div class="alert alert-warning small py-2 mb-3">
+                    <strong><i class="bi bi-exclamation-triangle me-1"></i>{{ gen_preview.missing_tariff|length }} aktive(s) Mitglied(er) ohne hinterlegten Tarif:</strong>
+                    {% for mp in gen_preview.missing_tariff|slice:":8" %}{{ mp.full_name }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                    <div class="mt-1">Bitte unter <em>Personen → Mitgliedschaft &amp; SEPA</em> einen Tarif zuordnen (oder optional unten einen Fallback-Betrag angeben).</div>
+                </div>
+                {% endif %}
+                {% if gen_preview.to_create %}
+                <div class="table-responsive" style="max-height: 260px;">
+                    <table class="table table-sm align-middle small mb-0">
+                        <thead><tr><th>Mitglied</th><th>Tarif</th><th>Zahlungsart</th><th class="text-end">Betrag</th></tr></thead>
+                        <tbody>
+                            {% for item in gen_preview.to_create %}
+                            <tr>
+                                <td class="fw-semibold">{{ item.person_name }}</td>
+                                <td>{{ item.tariff_label }}</td>
+                                <td>{% if item.payment_method == 'sepa' %}<span class="badge bg-primary-subtle text-primary-emphasis border">SEPA</span>{% else %}Überweisung{% endif %}</td>
+                                <td class="text-end fw-bold">{{ item.amount|floatformat:2 }} €</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <div class="alert alert-info small mb-0">Alle aktiven Mitglieder mit Tarif sind für {{ year }} bereits in der Beitragsliste enthalten. Es werden keine Duplikate erzeugt.</div>
+                {% endif %}
+                <div class="mt-3 pt-2 border-top d-flex align-items-center gap-2 small">
+                    <label class="text-muted mb-0">Optionaler Fallback-Betrag (€) für Mitglieder ohne Tarif:</label>
+                    <input type="number" step="0.01" min="0" name="default_amount" class="form-control form-control-sm" style="width: 110px;" placeholder="Überspringen">
+                </div>
+            </div>
+            <div class="modal-footer py-2 px-3">
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-sm btn-primary rounded-pill px-4"><i class="bi bi-check2 me-1"></i>Jetzt erzeugen</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+{# Modal: SEPA-XML Export #}
+<div class="modal fade" id="sepaExportModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="post" action="{% url 'finance_kit:fees_sepa_xml' %}" class="modal-content">
+            {% csrf_token %}
+            <input type="hidden" name="year" value="{{ year }}">
+            <div class="modal-header py-2 px-3">
+                <h5 class="modal-title fs-6 fw-bold"><i class="bi bi-bank text-primary me-2"></i>SEPA-Lastschrift-XML (pain.008) für {{ year }}</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3 d-flex flex-column gap-2">
+                {% if not cfg.sepa_creditor_id or not cfg.iban %}
+                <div class="alert alert-danger small py-2 mb-1">
+                    Bitte zuerst unter <a href="{% url 'finance_kit:settings' %}">Finanzen → Stammdaten</a> die <strong>Vereins-IBAN</strong> und <strong>SEPA-Gläubiger-ID</strong> hinterlegen.
+                </div>
+                {% endif %}
+                <div class="small text-muted">Offene SEPA-Beiträge {{ year }}: <strong>{{ open_sepa_count }}</strong> · Gesamtsumme: <strong>{{ open_sepa_sum|floatformat:2 }} €</strong></div>
+                <div>
+                    <label class="form-label small fw-semibold mb-1">Gewünschtes Einzugsdatum</label>
+                    <input type="date" name="collection_date" class="form-control form-control-sm" value="{{ default_collection_date|date:'Y-m-d' }}" required>
+                </div>
+                <div>
+                    <label class="form-label small fw-semibold mb-1">Lastschrift-Sequenztyp</label>
+                    <select name="sequence_type" class="form-select form-select-sm">
+                        <option value="RCUR" selected>RCUR — Wiederkehrende Lastschrift (Standard)</option>
+                        <option value="FRST">FRST — Erstlastschrift</option>
+                        <option value="OOFF">OOFF — Einmallastschrift</option>
+                    </select>
+                </div>
+            </div>
+            <div class="modal-footer py-2 px-3">
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-sm btn-primary rounded-pill px-4"><i class="bi bi-download me-1"></i>SEPA-XML herunterladen</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+{# Modal: SEPA-Einzug als bezahlt verbuchen #}
+<div class="modal fade" id="sepaBookModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="post" class="modal-content">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="mark_sepa_paid">
+            <input type="hidden" name="year" value="{{ year }}">
+            <div class="modal-header py-2 px-3">
+                <h5 class="modal-title fs-6 fw-bold"><i class="bi bi-check2-all text-success me-2"></i>SEPA-Einzug {{ year }} als bezahlt buchen</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3 d-flex flex-column gap-2">
+                <p class="small text-muted mb-1">Verbuchung aller <strong>{{ open_sepa_count }}</strong> offenen SEPA-Beiträge (Summe <strong>{{ open_sepa_sum|floatformat:2 }} €</strong>) als Einnahmen im Kassenbuch.</p>
+                {% if domain_opts.accounts %}
+                <div>
+                    <label class="form-label small fw-semibold mb-1">Bankkonto</label>
+                    <select name="account_ref" class="form-select form-select-sm">
+                        {% for a in domain_opts.accounts %}<option value="{{ a.ref }}">{{ a.name }}</option>{% endfor %}
+                    </select>
+                </div>
+                {% endif %}
+                <div>
+                    <label class="form-label small fw-semibold mb-1">Buchungsdatum</label>
+                    <input type="date" name="booking_date" class="form-control form-control-sm" value="{% now 'Y-m-d' %}">
+                </div>
+            </div>
+            <div class="modal-footer py-2 px-3">
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="submit" class="btn btn-sm btn-success rounded-pill px-4">Alle SEPA-Beiträge buchen</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
