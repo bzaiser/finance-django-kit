@@ -74,10 +74,10 @@
                 <i class="bi bi-plus-lg me-1"></i>Beitragsliste {{ year }} erzeugen{% if gen_preview and gen_preview.to_create %} ({{ gen_preview.to_create|length }} neu){% endif %}
             </button>
             {% if open_sepa_count %}
-            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaExportModal">
+            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaExportModal">
                 <i class="bi bi-bank me-1"></i>SEPA-XML ({{ open_sepa_count }})
             </button>
-            <button type="button" class="btn btn-sm btn-outline-light rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaBookModal">
+            <button type="button" class="btn btn-sm btn-outline-success rounded-pill px-3" data-bs-toggle="modal" data-bs-target="#sepaBookModal">
                 <i class="bi bi-check2-all me-1"></i>SEPA bezahlt buchen
             </button>
             {% endif %}
@@ -86,13 +86,13 @@
                 {% csrf_token %}
                 <input type="hidden" name="action" value="send_reminders">
                 <input type="hidden" name="year" value="{{ year }}">
-                <button type="submit" class="btn btn-sm btn-outline-light rounded-pill"><i class="bi bi-envelope me-1"></i>Erinnerungen</button>
+                <button type="submit" class="btn btn-sm btn-outline-warning rounded-pill"><i class="bi bi-envelope me-1"></i>Erinnerungen</button>
             </form>
             <form method="post" onsubmit="return confirm('Alle offenen Beiträge für {{ year }} wirklich löschen? Bezahlte Beiträge bleiben erhalten.');">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="delete_open">
                 <input type="hidden" name="year" value="{{ year }}">
-                <button type="submit" class="btn btn-sm btn-outline-light rounded-pill"><i class="bi bi-trash3 me-1"></i>Offene löschen</button>
+                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill"><i class="bi bi-trash3 me-1"></i>Offene löschen</button>
             </form>
             {% endif %}
         </div>
