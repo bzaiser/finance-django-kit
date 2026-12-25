@@ -20,12 +20,15 @@ from .models import (
     CategoryBudget,
     DonationReceipt,
     FinanceSettings,
+    IncomingInvoice,
     LedgerEntry,
     MembershipFee,
     MembershipTariff,
 )
 from .sepa import build_sepa_direct_debit_xml
 from .services import (
+    book_incoming_invoice_paid,
+    calculate_tax_summary,
     cancel_ledger_entry,
     convert_business_doc,
     delete_csv_import_entries,
@@ -53,6 +56,8 @@ def _has_finance_access(user, write: bool = False, audit_write: bool = False) ->
     if not user or not user.is_authenticated:
         return False
     if user.is_superuser:
+        return True
+    if user.is_staff and not apps.is_installed("domain_kit"):
         return True
     gnames = set(user.groups.values_list("name", flat=True))
     from design_studio.permissions import get_role_group_names
@@ -1202,3 +1207,194 @@ def audit_report_pdf_view(request, pk):
         },
         f"kassenpruefung-{rep.year}.pdf",
     )
+
+
+@login_required
+def incoming_invoices_view(request):
+    if not _has_finance_access(request.user, write=(request.method == "POST")):
+        return HttpResponseForbidden("Keine Berechtigung für Finanzen.")
+    cfg = FinanceSettings.get_solo()
+    can_write = _has_finance_access(request.user, write=True)
+
+    if request.method == "POST":
+        action = (request.POST.get("action") or "create").strip()
+        if action == "delete":
+            inv = get_object_or_404(IncomingInvoice, pk=request.POST.get("pk"))
+            if inv.ledger_entry_id:
+                messages.error(request, "Bereits verbuchte Eingangsrechnung kann nicht gelöscht werden (GoBD).")
+            else:
+                inv.delete()
+                messages.success(request, "Eingangsrechnung gelöscht.")
+            return redirect("finance_kit:incoming_invoices")
+        if action == "cancel":
+            inv = get_object_or_404(IncomingInvoice, pk=request.POST.get("pk"))
+            inv.status = "cancelled"
+            inv.save(update_fields=["status"])
+            if inv.ledger_entry_id and not inv.ledger_entry.is_cancelled:
+                cancel_ledger_entry(inv.ledger_entry, user=request.user)
+            messages.info(request, f"Eingangsrechnung {inv.invoice_number or inv.id} storniert.")
+            return redirect("finance_kit:incoming_invoices")
+
+        uploaded = request.FILES.get("receipt_file")
+        parsed = None
+        if uploaded:
+            try:
+                from .einvoice import parse_einvoice_file
+                raw_bytes = uploaded.read()
+                uploaded.seek(0)
+                parsed = parse_einvoice_file(raw_bytes, uploaded.name or "")
+            except Exception:
+                parsed = None
+
+        supplier_name = (request.POST.get("supplier_name") or (parsed.get("seller_name") if parsed else "") or "").strip()[:160]
+        invoice_number = (request.POST.get("invoice_number") or (parsed.get("doc_number") if parsed else "") or "").strip()[:80]
+        raw_inv_date = (request.POST.get("invoice_date") or "").strip()
+        inv_date = _date.fromisoformat(raw_inv_date) if raw_inv_date else ((parsed.get("issue_date") if parsed else None) or timezone.localdate())
+        raw_due_date = (request.POST.get("due_date") or "").strip()
+        due_date = _date.fromisoformat(raw_due_date) if raw_due_date else ((parsed.get("due_date") if parsed else None) or (inv_date + timedelta(days=14)))
+
+        raw_gross = (request.POST.get("amount_gross") or "").strip()
+        raw_net = (request.POST.get("amount_net") or "").strip()
+        amount_gross = _dec(raw_gross) if raw_gross else (_dec(parsed.get("amount_gross")) if parsed and parsed.get("amount_gross") else Decimal("0.00"))
+        amount_net = _dec(raw_net) if raw_net else Decimal("0.00")
+        raw_tax = (request.POST.get("tax_rate") or "").strip()
+        tax_rate = _dec(raw_tax, cfg.default_vat_rate) if raw_tax else (Decimal("0.00") if cfg.small_business_rule else (cfg.default_vat_rate or Decimal("19.00")))
+
+        if not supplier_name:
+            messages.error(request, "Bitte Lieferant angeben (oder gültige E-Rechnung hochladen).")
+            return redirect("finance_kit:incoming_invoices")
+
+        inv = IncomingInvoice.objects.create(
+            invoice_number=invoice_number,
+            supplier_name=supplier_name,
+            invoice_date=inv_date,
+            due_date=due_date,
+            amount_net=amount_net,
+            tax_rate=tax_rate,
+            amount_gross=amount_gross,
+            category_name=(request.POST.get("category_name") or "Wareneinkauf / Lieferant").strip()[:80],
+            receipt_file=uploaded if uploaded else None,
+            notes=(request.POST.get("notes") or "").strip(),
+        )
+        if request.POST.get("mark_paid") == "1":
+            book_incoming_invoice_paid(inv, user=request.user)
+            messages.success(request, f"Eingangsrechnung „{inv.supplier_name}“ erfasst & direkt als bezahlt verbucht.")
+        else:
+            messages.success(request, f"Eingangsrechnung „{inv.supplier_name}“ ({inv.amount_gross:.2f} €) erfasst.")
+        return redirect("finance_kit:incoming_invoices")
+
+    status_filter = (request.GET.get("status") or "all").strip()
+    q = (request.GET.get("q") or "").strip()
+    today = timezone.localdate()
+
+    qs = IncomingInvoice.objects.select_related("ledger_entry")
+    if q:
+        qs = qs.filter(Q(supplier_name__icontains=q) | Q(invoice_number__icontains=q) | Q(category_name__icontains=q))
+    if status_filter == "open":
+        qs = qs.filter(status="open")
+    elif status_filter == "overdue":
+        qs = qs.filter(status="open", due_date__lt=today)
+    elif status_filter == "paid":
+        qs = qs.filter(status="paid")
+
+    open_qs = IncomingInvoice.objects.filter(status="open")
+    open_sum = open_qs.aggregate(s=Sum("amount_gross"))["s"] or Decimal("0.00")
+    overdue_count = open_qs.filter(due_date__lt=today).count()
+
+    return render(request, "finance_kit/incoming_invoices.html", {
+        "cfg": cfg,
+        "active_tab": "incoming",
+        "can_write": can_write,
+        "invoices": list(qs[:150]),
+        "status_filter": status_filter,
+        "q": q,
+        "open_count": open_qs.count(),
+        "open_sum": open_sum,
+        "overdue_count": overdue_count,
+        "today": today,
+    })
+
+
+@login_required
+@require_POST
+def incoming_invoice_pay_view(request, pk):
+    if not _has_finance_access(request.user, write=True):
+        return HttpResponseForbidden("Keine Berechtigung für Finanzen.")
+    inv = get_object_or_404(IncomingInvoice, pk=pk)
+    raw_pdate = (request.POST.get("paid_date") or "").strip()
+    pdate = _date.fromisoformat(raw_pdate) if raw_pdate else timezone.localdate()
+    book_incoming_invoice_paid(inv, user=request.user, paid_date=pdate)
+    messages.success(request, f"Eingangsrechnung {inv.invoice_number or inv.id} als bezahlt im Journal verbucht.")
+    return redirect("finance_kit:incoming_invoices")
+
+
+@login_required
+def taxes_view(request):
+    if not _has_finance_access(request.user, write=False):
+        return HttpResponseForbidden("Keine Berechtigung für Finanzen.")
+    cfg = FinanceSettings.get_solo()
+    now = timezone.localdate()
+    try:
+        year = int(request.GET.get("year") or now.year)
+    except ValueError:
+        year = now.year
+    period_type = (request.GET.get("period_type") or "year").strip()
+    if period_type not in ("year", "quarter", "month"):
+        period_type = "year"
+    try:
+        period_value = int(request.GET.get("period_value") or (now.month if period_type == "month" else ((now.month - 1) // 3 + 1)))
+    except ValueError:
+        period_value = 1
+
+    summary = calculate_tax_summary(year=year, period_type=period_type, period_value=period_value)
+    return render(request, "finance_kit/taxes.html", {
+        "cfg": cfg,
+        "active_tab": "taxes",
+        "summary": summary,
+        "year_choices": [now.year - 2, now.year - 1, now.year, now.year + 1],
+        "quarter_choices": [(1, "Q1 (Jan–Mär)"), (2, "Q2 (Apr–Jun)"), (3, "Q3 (Jul–Sep)"), (4, "Q4 (Okt–Dez)")],
+        "month_choices": [(m, f"{m:02d}") for m in range(1, 13)],
+    })
+
+
+@login_required
+def taxes_csv_view(request):
+    if not _has_finance_access(request.user, write=False):
+        return HttpResponseForbidden("Keine Berechtigung für Finanzen.")
+    now = timezone.localdate()
+    try:
+        year = int(request.GET.get("year") or now.year)
+    except ValueError:
+        year = now.year
+    period_type = (request.GET.get("period_type") or "year").strip()
+    try:
+        period_value = int(request.GET.get("period_value") or 1)
+    except ValueError:
+        period_value = 1
+
+    summary = calculate_tax_summary(year=year, period_type=period_type, period_value=period_value)
+    resp = HttpResponse(content_type="text/csv; charset=utf-8")
+    fname = f"steuer_export_{year}_{period_type}_{period_value}.csv"
+    resp["Content-Disposition"] = f'attachment; filename="{fname}"'
+    resp.write("\ufeff")
+    w = csv.writer(resp, delimiter=";")
+    w.writerow(["Datum", "Typ", "Belegnummer", "Kategorie", "Beschreibung", "Steuersatz (%)", "Netto", "MwSt / Vorsteuer", "Brutto", "Person / Lieferant"])
+    for e in summary["entries"]:
+        amt = e.amount or Decimal("0.00")
+        rate = e.tax_rate or Decimal("0.00")
+        factor = Decimal("1.00") + (rate / Decimal("100.00"))
+        net = (amt / factor).quantize(Decimal("0.01")) if rate > 0 else amt
+        vat = (amt - net).quantize(Decimal("0.01")) if rate > 0 else Decimal("0.00")
+        w.writerow([
+            e.date.strftime("%d.%m.%Y"),
+            e.get_entry_type_display(),
+            e.receipt_number,
+            e.category_name,
+            e.description,
+            f"{rate:.2f}".replace(".", ","),
+            f"{net:.2f}".replace(".", ","),
+            f"{vat:.2f}".replace(".", ","),
+            f"{amt:.2f}".replace(".", ","),
+            e.person_name,
+        ])
+    return resp

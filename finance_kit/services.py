@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from .models import BusinessDocument, CategoryBudget, DonationReceipt, LedgerEntry, MembershipFee, MembershipTariff
+from .models import AssetDepreciation, BusinessDocument, CategoryBudget, DonationReceipt, FinanceSettings, IncomingInvoice, LedgerEntry, MembershipFee, MembershipTariff
 
 LIMIT_3_26 = Decimal("3000.00")
 LIMIT_3_26A = Decimal("840.00")
@@ -638,3 +638,127 @@ def get_budget_status(year: int | None = None) -> list[dict]:
         except Exception:
             pass
     return rows
+
+
+def book_incoming_invoice_paid(inv: IncomingInvoice, user=None, paid_date: date | None = None) -> IncomingInvoice:
+    """Mark an IncomingInvoice as paid and create a GoBD LedgerEntry (expense + input VAT)."""
+    pdate = paid_date or timezone.localdate()
+    with transaction.atomic():
+        if not inv.ledger_entry_id:
+            entry = LedgerEntry.objects.create(
+                date=pdate,
+                entry_type="expense",
+                sphere="wirtschaftlich",
+                amount=inv.amount_gross,
+                tax_rate=inv.tax_rate or Decimal("0.00"),
+                description=f"Eingangsrechnung {inv.invoice_number or inv.id}: {inv.supplier_name}"[:220],
+                category_name=(inv.category_name or "Wareneinkauf / Lieferant")[:80],
+                receipt_number=(inv.invoice_number or next_doc_number("ER", LedgerEntry, "receipt_number"))[:60],
+                receipt_file=inv.receipt_file if inv.receipt_file else None,
+                person_ref=inv.supplier_ref[:64],
+                person_name=inv.supplier_name[:140],
+                source_ref=f"incoming_invoice:{inv.id}",
+                created_by=user if getattr(user, "is_authenticated", False) else None,
+            )
+            inv.ledger_entry = entry
+        inv.status = "paid"
+        inv.paid_date = pdate
+        inv.save(update_fields=["status", "paid_date", "ledger_entry"])
+    return inv
+
+
+def calculate_tax_summary(year: int, period_type: str = "year", period_value: int = 1) -> dict:
+    """Calculate German UStVA (ELSTER KZ 81, 86, 66, 83) and EÜR summary for a month, quarter, or full year."""
+    qs = LedgerEntry.objects.filter(date__year=year, is_cancelled=False)
+    period_label = f"Jahr {year}"
+    if period_type == "month":
+        m = max(1, min(12, int(period_value or 1)))
+        qs = qs.filter(date__month=m)
+        period_label = f"{m:02d}/{year}"
+    elif period_type == "quarter":
+        q = max(1, min(4, int(period_value or 1)))
+        months = [(q - 1) * 3 + 1, (q - 1) * 3 + 2, (q - 1) * 3 + 3]
+        qs = qs.filter(date__month__in=months)
+        period_label = f"Q{q} {year}"
+
+    kz81_net = Decimal("0.00")
+    kz81_vat = Decimal("0.00")
+    kz86_net = Decimal("0.00")
+    kz86_vat = Decimal("0.00")
+    other_income_net = Decimal("0.00")
+    other_income_vat = Decimal("0.00")
+    taxfree_income = Decimal("0.00")
+
+    kz66_input_vat = Decimal("0.00")
+    expense_net_total = Decimal("0.00")
+    expense_gross_total = Decimal("0.00")
+    income_gross_total = Decimal("0.00")
+
+    entries = list(qs.order_by("date", "id"))
+    for e in entries:
+        amt = e.amount or Decimal("0.00")
+        rate = e.tax_rate or Decimal("0.00")
+        factor = Decimal("1.00") + (rate / Decimal("100.00"))
+        net = (amt / factor).quantize(Decimal("0.01")) if rate > 0 else amt
+        vat = (amt - net).quantize(Decimal("0.01")) if rate > 0 else Decimal("0.00")
+
+        if e.entry_type == "income":
+            income_gross_total += amt
+            if rate == Decimal("19.00"):
+                kz81_net += net
+                kz81_vat += vat
+            elif rate == Decimal("7.00"):
+                kz86_net += net
+                kz86_vat += vat
+            elif rate > Decimal("0.00"):
+                other_income_net += net
+                other_income_vat += vat
+            else:
+                taxfree_income += amt
+        else:
+            expense_gross_total += amt
+            expense_net_total += net
+            if rate > Decimal("0.00"):
+                kz66_input_vat += vat
+
+    output_vat_total = (kz81_vat + kz86_vat + other_income_vat).quantize(Decimal("0.01"))
+    kz83_payable = (output_vat_total - kz66_input_vat).quantize(Decimal("0.01"))
+    income_net_total = (kz81_net + kz86_net + other_income_net + taxfree_income).quantize(Decimal("0.01"))
+
+    # Planned annual AfA (pro-rata for quarter/month in EÜR overview)
+    afa_annual = sum((a.annual_afa for a in AssetDepreciation.objects.filter(acquisition_date__year__lte=year)), Decimal("0.00"))
+    if period_type == "quarter":
+        afa_period = (afa_annual / Decimal("4")).quantize(Decimal("0.01"))
+    elif period_type == "month":
+        afa_period = (afa_annual / Decimal("12")).quantize(Decimal("0.01"))
+    else:
+        afa_period = afa_annual.quantize(Decimal("0.01"))
+
+    euer_profit = (income_net_total - expense_net_total - afa_period).quantize(Decimal("0.01"))
+    fcfg = FinanceSettings.get_solo()
+
+    return {
+        "year": year,
+        "period_type": period_type,
+        "period_value": period_value,
+        "period_label": period_label,
+        "small_business_rule": fcfg.small_business_rule,
+        "kz81_net": kz81_net,
+        "kz81_vat": kz81_vat,
+        "kz86_net": kz86_net,
+        "kz86_vat": kz86_vat,
+        "other_income_net": other_income_net,
+        "other_income_vat": other_income_vat,
+        "taxfree_income": taxfree_income,
+        "output_vat_total": output_vat_total,
+        "kz66_input_vat": kz66_input_vat,
+        "kz83_payable": kz83_payable,
+        "income_gross_total": income_gross_total,
+        "income_net_total": income_net_total,
+        "expense_gross_total": expense_gross_total,
+        "expense_net_total": expense_net_total,
+        "afa_period": afa_period,
+        "euer_profit": euer_profit,
+        "entry_count": len(entries),
+        "entries": entries,
+    }

@@ -1,0 +1,129 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Rechnungseingang – Finanzen{% endblock %}
+{% block content %}
+{% include "finance_kit/includes/_finance_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h3 class="fw-bold mb-0"><i class="bi bi-inbox-fill me-2 text-primary"></i>Rechnungseingang (Lieferanten &amp; Kreditoren)</h3>
+            <div class="small text-muted">Eingangsrechnungen erfassen (inkl. automatischem ZUGFeRD-/XRechnung-Auslesen), Fälligkeiten prüfen und per 1-Klick GoBD-konform als Ausgabe + Vorsteuer verbuchen.</div>
+        </div>
+        <div class="d-flex gap-2">
+            <a href="?status=open" class="badge text-bg-warning text-decoration-none px-3 py-2 rounded-pill">Offen: {{ open_count }} ({{ open_sum|floatformat:2 }} €)</a>
+            {% if overdue_count > 0 %}
+            <a href="?status=overdue" class="badge text-bg-danger text-decoration-none px-3 py-2 rounded-pill">Überfällig: {{ overdue_count }}</a>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if can_write %}
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold"><i class="bi bi-plus-circle me-1 text-primary"></i>Neue Eingangsrechnung erfassen</div>
+        <form method="post" enctype="multipart/form-data" class="card-body row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-3"><label class="form-label small">Lieferant / Kreditor</label><input type="text" name="supplier_name" class="form-control form-control-sm" placeholder="z. B. Duftöl Großhandel GmbH" required></div>
+            <div class="col-md-2"><label class="form-label small">Rechnungsnr.</label><input type="text" name="invoice_number" class="form-control form-control-sm" placeholder="RE-2026-..."></div>
+            <div class="col-md-2"><label class="form-label small">Rechnungsdatum</label><input type="date" name="invoice_date" class="form-control form-control-sm" value="{{ today|date:'Y-m-d' }}"></div>
+            <div class="col-md-2"><label class="form-label small">Fällig am</label><input type="date" name="due_date" class="form-control form-control-sm"></div>
+            <div class="col-md-2"><label class="form-label small">Bruttobetrag (€)</label><input type="text" name="amount_gross" class="form-control form-control-sm" placeholder="119.00" required></div>
+            <div class="col-md-1"><label class="form-label small">MwSt %</label><input type="text" name="tax_rate" class="form-control form-control-sm" value="{% if cfg.small_business_rule %}0{% else %}{{ cfg.default_vat_rate|floatformat:0 }}{% endif %}"></div>
+            <div class="col-md-3"><label class="form-label small">Kategorie</label><input type="text" name="category_name" class="form-control form-control-sm" value="Wareneinkauf / Lieferant"></div>
+            <div class="col-md-4"><label class="form-label small">Beleg (PDF / ZUGFeRD / XRechnung XML)</label><input type="file" name="receipt_file" class="form-control form-control-sm"></div>
+            <div class="col-md-3">
+                <div class="form-check">
+                    <input type="checkbox" name="mark_paid" value="1" id="incMarkPaid" class="form-check-input">
+                    <label class="form-check-label small" for="incMarkPaid">Direkt als bezahlt verbuchen</label>
+                </div>
+            </div>
+            <div class="col-md-2 text-end"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">Speichern</button></div>
+        </form>
+    </div>
+    {% endif %}
+
+    <form method="get" class="card shadow-sm mb-3">
+        <div class="card-body py-2 row g-2 align-items-center">
+            <div class="col-md-6">
+                <input type="search" name="q" value="{{ q }}" class="form-control form-control-sm" placeholder="Lieferant, Rechnungsnummer oder Kategorie suchen...">
+            </div>
+            <div class="col-md-4">
+                <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="all" {% if status_filter == 'all' %}selected{% endif %}>Status: Alle</option>
+                    <option value="open" {% if status_filter == 'open' %}selected{% endif %}>Nur offene Rechnungen</option>
+                    <option value="overdue" {% if status_filter == 'overdue' %}selected{% endif %}>Nur überfällige</option>
+                    <option value="paid" {% if status_filter == 'paid' %}selected{% endif %}>Bezahlt</option>
+                </select>
+            </div>
+            <div class="col-md-2"><button type="submit" class="btn btn-sm btn-outline-primary w-100">Filtern</button></div>
+        </div>
+    </form>
+
+    <div class="card shadow-sm">
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>Rechnung</th>
+                        <th>Lieferant</th>
+                        <th>Datum / Fällig</th>
+                        <th class="text-end">Netto</th>
+                        <th class="text-end">Vorsteuer</th>
+                        <th class="text-end">Brutto</th>
+                        <th>Status</th>
+                        <th class="text-end">Aktionen</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for inv in invoices %}
+                    <tr>
+                        <td>
+                            <div class="font-monospace fw-semibold">{{ inv.invoice_number|default:"ER-"|add:inv.id|stringformat:"s" }}</div>
+                            <div class="small text-muted">{{ inv.category_name }}</div>
+                        </td>
+                        <td class="fw-semibold">{{ inv.supplier_name }}</td>
+                        <td class="small text-nowrap">
+                            <div>{{ inv.invoice_date|date:"d.m.Y" }}</div>
+                            {% if inv.due_date %}<div class="{% if inv.is_overdue %}text-danger fw-semibold{% else %}text-muted{% endif %}">Fällig: {{ inv.due_date|date:"d.m.Y" }}</div>{% endif %}
+                        </td>
+                        <td class="text-end small text-nowrap">{{ inv.amount_net|floatformat:2 }} €</td>
+                        <td class="text-end small text-nowrap">{{ inv.tax_amount|floatformat:2 }} € ({{ inv.tax_rate|floatformat:0 }}%)</td>
+                        <td class="text-end fw-bold text-nowrap">{{ inv.amount_gross|floatformat:2 }} €</td>
+                        <td>
+                            {% if inv.status == 'paid' %}
+                            <span class="badge text-bg-success"><i class="bi bi-check2 me-1"></i>Bezahlt{% if inv.paid_date %} ({{ inv.paid_date|date:"d.m." }}){% endif %}</span>
+                            {% elif inv.status == 'cancelled' %}
+                            <span class="badge text-bg-secondary">Storniert</span>
+                            {% elif inv.is_overdue %}
+                            <span class="badge text-bg-danger">Überfällig</span>
+                            {% else %}
+                            <span class="badge text-bg-warning">Offen</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end text-nowrap">
+                            {% if inv.receipt_file %}
+                            <a href="{{ inv.receipt_file.url }}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Beleg öffnen"><i class="bi bi-file-earmark-pdf"></i></a>
+                            {% endif %}
+                            {% if can_write and inv.status == 'open' %}
+                            <form method="post" action="{% url 'finance_kit:incoming_invoice_pay' inv.id %}" class="d-inline me-1">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-success rounded-pill py-0 px-2"><i class="bi bi-check-circle me-1"></i>Bezahlen &amp; Verbuchen</button>
+                            </form>
+                            {% endif %}
+                            {% if can_write and inv.status != 'cancelled' %}
+                            <form method="post" class="d-inline" onsubmit="return confirm('Eingangsrechnung stornieren?');">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="cancel">
+                                <input type="hidden" name="pk" value="{{ inv.id }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill py-0 px-2" title="Stornieren"><i class="bi bi-x-circle"></i></button>
+                            </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="8" class="text-center text-muted py-4">Noch keine Eingangsrechnungen erfasst.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

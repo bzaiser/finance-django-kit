@@ -1,0 +1,145 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Steuern &amp; UStVA – Finanzen{% endblock %}
+{% block content %}
+{% include "finance_kit/includes/_finance_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h3 class="fw-bold mb-0"><i class="bi bi-percent me-2 text-primary"></i>Steuern, UStVA &amp; EÜR ({{ summary.period_label }})</h3>
+            <div class="small text-muted">
+                {% if summary.small_business_rule %}
+                Hinweis: In den Stammdaten ist die Kleinunternehmerregelung (§ 19 UStG) aktiv.
+                {% else %}
+                Regelbesteuerung aktiv — ELSTER-Kennziffern für die Umsatzsteuer-Voranmeldung &amp; EÜR-Übersicht.
+                {% endif %}
+            </div>
+        </div>
+        <a href="{% url 'finance_kit:taxes_csv' %}?year={{ summary.year }}&period_type={{ summary.period_type }}&period_value={{ summary.period_value }}" class="btn btn-sm btn-primary rounded-pill px-3">
+            <i class="bi bi-filetype-csv me-1"></i>Steuerberater-CSV exportieren
+        </a>
+    </div>
+
+    <form method="get" class="card shadow-sm mb-3">
+        <div class="card-body py-2 row g-2 align-items-center">
+            <div class="col-md-3">
+                <label class="form-label small mb-0">Jahr</label>
+                <select name="year" class="form-select form-select-sm" onchange="this.form.submit()">
+                    {% for y in year_choices %}<option value="{{ y }}" {% if summary.year == y %}selected{% endif %}>{{ y }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small mb-0">Zeitraum</label>
+                <select name="period_type" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="year" {% if summary.period_type == 'year' %}selected{% endif %}>Gesamtes Jahr</option>
+                    <option value="quarter" {% if summary.period_type == 'quarter' %}selected{% endif %}>Quartal</option>
+                    <option value="month" {% if summary.period_type == 'month' %}selected{% endif %}>Monat</option>
+                </select>
+            </div>
+            {% if summary.period_type == 'quarter' %}
+            <div class="col-md-3">
+                <label class="form-label small mb-0">Quartal</label>
+                <select name="period_value" class="form-select form-select-sm" onchange="this.form.submit()">
+                    {% for qk, ql in quarter_choices %}<option value="{{ qk }}" {% if summary.period_value == qk %}selected{% endif %}>{{ ql }}</option>{% endfor %}
+                </select>
+            </div>
+            {% elif summary.period_type == 'month' %}
+            <div class="col-md-3">
+                <label class="form-label small mb-0">Monat</label>
+                <select name="period_value" class="form-select form-select-sm" onchange="this.form.submit()">
+                    {% for mk, ml in month_choices %}<option value="{{ mk }}" {% if summary.period_value == mk %}selected{% endif %}>Monat {{ ml }}</option>{% endfor %}
+                </select>
+            </div>
+            {% endif %}
+            <div class="col-md-2 ms-auto text-end">
+                <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill px-3 mt-3">Aktualisieren</button>
+            </div>
+        </div>
+    </form>
+
+    <div class="kpi-bento-grid mb-4">
+        {% include "design_studio/components/kpi_card.html" with kpi_id="tax.output_vat" title="Umsatzsteuer (Einnahmen)" value=summary.output_vat_total|floatformat:2|add:" €" icon="bi-arrow-up-right-circle" size="sm" state=4 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="tax.input_vat" title="Vorsteuer (KZ 66)" value=summary.kz66_input_vat|floatformat:2|add:" €" icon="bi-arrow-down-left-circle" size="sm" state=2 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="tax.payable" title="USt-Zahllast (KZ 83)" value=summary.kz83_payable|floatformat:2|add:" €" icon="bi-bank" size="sm" state=5 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="tax.euer" title="EÜR-Ergebnis (vorl.)" value=summary.euer_profit|floatformat:2|add:" €" icon="bi-graph-up" size="sm" state=1 %}
+    </div>
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-7">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-file-earmark-spreadsheet me-2 text-primary"></i>Umsatzsteuer-Voranmeldung (ELSTER-Kennziffern)</div>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>ELSTER KZ</th>
+                                <th>Position</th>
+                                <th class="text-end">Bemessungsgrundlage (Netto)</th>
+                                <th class="text-end">Steuerbetrag</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td class="font-monospace fw-bold">KZ 81</td>
+                                <td>Steuerpflichtige Umsätze zu 19 %</td>
+                                <td class="text-end">{{ summary.kz81_net|floatformat:2 }} €</td>
+                                <td class="text-end fw-semibold">{{ summary.kz81_vat|floatformat:2 }} €</td>
+                            </tr>
+                            <tr>
+                                <td class="font-monospace fw-bold">KZ 86</td>
+                                <td>Steuerpflichtige Umsätze zu 7 %</td>
+                                <td class="text-end">{{ summary.kz86_net|floatformat:2 }} €</td>
+                                <td class="text-end fw-semibold">{{ summary.kz86_vat|floatformat:2 }} €</td>
+                            </tr>
+                            <tr>
+                                <td class="font-monospace text-muted">—</td>
+                                <td>Steuerfreie / 0 % Umsätze</td>
+                                <td class="text-end">{{ summary.taxfree_income|floatformat:2 }} €</td>
+                                <td class="text-end">0,00 €</td>
+                            </tr>
+                            <tr>
+                                <td class="font-monospace fw-bold text-success">KZ 66</td>
+                                <td>Abziehbare Vorsteuerbeträge aus Rechnungen anderer Unternehmer</td>
+                                <td class="text-end text-muted">—</td>
+                                <td class="text-end fw-semibold text-success">-{{ summary.kz66_input_vat|floatformat:2 }} €</td>
+                            </tr>
+                            <tr class="table-light border-top border-2">
+                                <td class="font-monospace fw-bold text-primary">KZ 83</td>
+                                <td class="fw-bold">Verbleibende Umsatzsteuer-Vorauszahlung / Überschuss</td>
+                                <td class="text-end text-muted small">({{ summary.entry_count }} Buchungen)</td>
+                                <td class="text-end fw-bold fs-6 {% if summary.kz83_payable >= 0 %}text-danger{% else %}text-success{% endif %}">{{ summary.kz83_payable|floatformat:2 }} €</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-lg-5">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-calculator me-2 text-primary"></i>EÜR-Kurzübersicht ({{ summary.period_label }})</div>
+                <div class="card-body small">
+                    <div class="d-flex justify-content-between py-2 border-bottom">
+                        <span>Betriebseinnahmen (Netto)</span>
+                        <span class="fw-semibold text-success">+ {{ summary.income_net_total|floatformat:2 }} €</span>
+                    </div>
+                    <div class="d-flex justify-content-between py-2 border-bottom">
+                        <span>Betriebsausgaben (Netto)</span>
+                        <span class="fw-semibold text-danger">- {{ summary.expense_net_total|floatformat:2 }} €</span>
+                    </div>
+                    <div class="d-flex justify-content-between py-2 border-bottom">
+                        <span>Abschreibungen (AfA anteilig)</span>
+                        <span class="fw-semibold text-danger">- {{ summary.afa_period|floatformat:2 }} €</span>
+                    </div>
+                    <div class="d-flex justify-content-between py-2 fw-bold fs-6">
+                        <span>Vorläufiger Gewinn / Verlust</span>
+                        <span class="{% if summary.euer_profit >= 0 %}text-success{% else %}text-danger{% endif %}">{{ summary.euer_profit|floatformat:2 }} €</span>
+                    </div>
+                    <div class="text-muted mt-3" style="font-size: 0.78rem;">
+                        Unverbindliche Auswertung aus dem GoBD-Finanzjournal zur Übergabe an Steuerberater / ELSTER.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

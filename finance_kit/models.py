@@ -298,3 +298,59 @@ class CategoryBudget(models.Model):
 
     def __str__(self):
         return f"{self.year} · {self.category_name}: {self.budget_amount} €"
+
+
+class IncomingInvoice(models.Model):
+    """Eingangsrechnung / Kreditorenbeleg mit Zahlungs- & Vorsteuerstatus."""
+
+    STATUS_CHOICES = [
+        ("open", "Offen"),
+        ("paid", "Bezahlt"),
+        ("cancelled", "Storniert"),
+    ]
+
+    invoice_number = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    supplier_name = models.CharField(max_length=160)
+    supplier_ref = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    invoice_date = models.DateField(default=timezone.localdate, db_index=True)
+    due_date = models.DateField(null=True, blank=True, db_index=True)
+    amount_net = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("19.00"))
+    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    amount_gross = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    category_name = models.CharField(max_length=80, blank=True, default="Wareneinkauf / Lieferant")
+    receipt_file = models.FileField(upload_to="finance_kit/incoming/%Y/%m/", blank=True, null=True)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default="open", db_index=True)
+    paid_date = models.DateField(null=True, blank=True)
+    ledger_entry = models.ForeignKey(
+        LedgerEntry,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="incoming_invoices",
+    )
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-invoice_date", "-id"]
+
+    def save(self, *args, **kwargs):
+        rate = self.tax_rate or Decimal("0.00")
+        factor = Decimal("1.00") + (rate / Decimal("100.00"))
+        if self.amount_gross and not self.amount_net:
+            self.amount_net = (self.amount_gross / factor).quantize(Decimal("0.01")) if factor else self.amount_gross
+            self.tax_amount = (self.amount_gross - self.amount_net).quantize(Decimal("0.01"))
+        elif self.amount_net and not self.amount_gross:
+            self.tax_amount = (self.amount_net * rate / Decimal("100.00")).quantize(Decimal("0.01"))
+            self.amount_gross = (self.amount_net + self.tax_amount).quantize(Decimal("0.01"))
+        else:
+            self.tax_amount = max(Decimal("0.00"), (self.amount_gross - self.amount_net).quantize(Decimal("0.01")))
+        super().save(*args, **kwargs)
+
+    @property
+    def is_overdue(self) -> bool:
+        return self.status == "open" and bool(self.due_date) and self.due_date < timezone.localdate()
+
+    def __str__(self):
+        return f"{self.invoice_number or f'ER-{self.id}'} · {self.supplier_name} ({self.amount_gross} €)"
